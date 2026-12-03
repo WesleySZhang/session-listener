@@ -1,0 +1,59 @@
+# Copy this file to config.toml and fill it in. config.toml is git-ignored.
+
+[user]
+# How your own lines are labelled in transcripts.
+display_name = "Me"
+
+[discord]
+# From https://discord.com/developers/applications -> your app -> OAuth2
+client_id = ""
+client_secret = ""
+# Must match one of the Redirects you added in the Developer Portal EXACTLY.
+redirect_uri = "http://localhost"
+# Which name labels other speakers:
+#   "display_name" - their Discord profile name (same in every server)
+#   "nickname"     - their server nickname, falling back to display name
+#   "username"     - their unique @username
+name_source = "display_name"
+# Process names to look for (first running one wins).
+process_names = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]
+
+[audio]
+# "" = Windows default input. Otherwise a device index or part of its name,
+# e.g. "Headset". The Settings page lists your microphones.
+mic_device = ""
+# Record the session's audio (16 kHz WAVs in logs/), so you can play a word back in Sessions
+# and in the review. false = no audio is written at all, only the transcript.
+record_audio = true
+# Keep that audio in logs/ after review/export (false = delete it then).
+save_audio = false
+
+[export]
+# Export folder (for example a notes vault or wiki's raw folder). Finished transcripts are
+# written here after review (never overwritten). A group's own wiki_raw_dir takes precedence.
+# "" = don't export.
+wiki_raw_dir = ""
+
+[session]
+# If the listener stops and restarts during the same call (same group and Discord
+# voice channel) within this many minutes, it continues the same session and the same
+# transcript file instead of starting a new one. 0 = always start a new session.
+resume_within_min = 30
+
+[review]
+# How rare a word must be in English to be asked about (wordfreq Zipf scale:
+# 0 = unknown, 3 = "kayak", 7 = "the"). Higher = more questions.
+unknown_threshold = 2.0
+
+[transcription]
+# "auto" picks by hardware: CUDA GPU -> large-v3 (float16), CPU -> small (int8).
+# Or set explicitly: tiny, base, small, medium, large-v3, distil-large-v3 ...
+model = "auto"
+# "" = auto-detect language, or e.g. "en".
+language = "en"
+
+[attribution]
+# Shift applied to Discord SPEAKING events before matching them to audio (ms).
+# Positive = events arrive later than the audio. Leave at 0 unless the
+# first word of a turn keeps landing on the previous speaker (then try 100-200).
+latency_offset_ms = 0

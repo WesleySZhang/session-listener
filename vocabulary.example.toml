@@ -1,0 +1,25 @@
+# Common vocabulary shared by ALL groups (jargon and slang you all use).
+# Copy to vocabulary.toml (git-ignored). A group's own names go in
+# campaigns/<group>/vocabulary.toml, which the session review fills in for you.
+
+# Hint words: steer the transcriber toward these spellings. Most important first;
+# the transcriber reads only ~220 tokens of hints (roughly 50-70 names) across the
+# group + common lists - the Vocabulary page shows how many fit.
+words = [
+    "GitHub",
+    "Kubernetes",
+    "kubectl",
+    "pull request",
+    "standup",
+]
+
+# Unusual words that are spelled correctly as transcribed - never asked about.
+ignore = []
+
+# Fixes applied after transcription: "what it writes" = "what it should be".
+# Whole words, case-insensitive. If "what it writes" is an everyday word (e.g. "may" for a
+# person called Mae), the fix applies only where the transcriber was unsure of the word,
+# so a real "may" stays "may".
+[replacements]
+"git hub" = "GitHub"
+"cube cuddle" = "kubectl"

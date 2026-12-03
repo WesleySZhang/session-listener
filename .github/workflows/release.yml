@@ -1,0 +1,95 @@
+# Builds the installers and publishes a GitHub release whenever the version changes.
+#
+# To release an update: raise __version__ in session_listener/__init__.py and push to main.
+# If that version is already released, nothing is built. Run it by hand from the Actions tab
+# ("Run workflow") to retry a release that failed.
+#
+# Each build uploads its installer straight to a draft release (release files don't count
+# against the Actions storage quota); the draft is published once the builds are done.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' session_listener/__init__.py)
+          test -n "$version" || { echo "No __version__ in session_listener/__init__.py"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          draft=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [ "$draft" = "false" ]; then
+            echo "v$version is already released - nothing to do."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$draft" = "missing" ]; then
+            gh release create "v$version" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+              --title "Session Listener $version" --generate-notes --notes-file .github/release-notes.md
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      fail-fast: false            # a problem with one installer doesn't stop the other
+      matrix:
+        variant: [cpu, gpu]
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+      - name: Build the ${{ matrix.variant }} installer (with self-test)
+        shell: pwsh
+        run: ./packaging/build.ps1 -Variant ${{ matrix.variant }} -Python python
+      - name: Upload it to the release
+        shell: pwsh
+        run: |
+          $f = Get-Item packaging/build/installer/*.exe
+          "{0}: {1:N0} MB" -f $f.Name, ($f.Length / 1MB)
+          if ($f.Length -ge 2GB) { throw "Installer is over GitHub's 2 GB per-file limit" }
+          gh release upload "v${{ needs.version.outputs.version }}" $f.FullName --clobber --repo "$env:GITHUB_REPOSITORY"
+
+  publish:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.version.outputs.build == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          tag="v${{ needs.version.outputs.version }}"
+          n=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')
+          if [ "$n" -eq 0 ]; then echo "No installer was built - leaving $tag as a draft."; exit 1; fi
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          echo "Published $tag with $n installer(s)."

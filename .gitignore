@@ -1,0 +1,45 @@
+# Secrets and your own settings - never commit
+config.toml
+vocabulary.toml
+campaigns/
+token.json
+*.token
+.env
+selftest.txt
+
+# Sessions, recordings and transcripts (yours, never in the repo)
+logs/
+sessions/
+session_20*/
+recordings/
+*.wav
+*.flac
+*.mp3
+*.jsonl
+transcript*.md
+
+# Local tests and experiments (kept out of the repo)
+tests/
+experiments/
+
+# Python
+.venv/
+.venv-build*/
+__pycache__/
+*.pyc
+
+# Build output
+build/
+dist/
+*.spec.bak
+
+# .NET helper build output
+bin/
+obj/
+helper/**/bin/
+helper/**/obj/
+
+# Editors
+.vscode/
+.idea/
+.claude/

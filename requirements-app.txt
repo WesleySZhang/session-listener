@@ -1,0 +1,13 @@
+# Everything the app needs, without the NVIDIA GPU libraries (the CPU build uses only this).
+numpy>=1.26
+sounddevice>=0.4.6
+psutil>=5.9
+
+# Local speech-to-text (pulls in ctranslate2, onnxruntime for Silero VAD, PyAV)
+faster-whisper>=1.1
+
+# Spotting unusual words for the review
+wordfreq>=3.0
+
+# Desktop app (system tray)
+PySide6>=6.6

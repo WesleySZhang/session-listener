@@ -1,0 +1,6 @@
+-r requirements-app.txt
+
+# CUDA 12 runtime libraries for GPU inference (no system CUDA install needed).
+# Harmless on machines without an NVIDIA GPU; the app falls back to CPU.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10
