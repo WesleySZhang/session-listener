@@ -1,6 +1,4 @@
-**Which installer?**
-- `...-gpu.exe`: you have an NVIDIA graphics card (fast, uses the large speech model).
-- `...-cpu.exe`: any other PC (smaller download, slower transcription).
+**One installer for every PC.** On a PC with an NVIDIA graphics card, open **Settings → Transcription** and click **Download GPU support** (about 1.3 GB, once) for fast transcription with the most accurate speech model. Without one (including AMD and Intel graphics), it runs on the processor.
 
 Installs for your Windows user only (no admin needed). Updating keeps your settings, groups and sessions (they're in `%LOCALAPPDATA%\SessionListener`). Quit the app from the tray before updating.
 

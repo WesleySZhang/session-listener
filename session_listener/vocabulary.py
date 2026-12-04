@@ -31,22 +31,47 @@ class VocabFile:
 
     @classmethod
     def load(cls, path: Path) -> "VocabFile":
+        path = Path(path)
         if not path.exists():
-            return cls(path)
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        return cls(
-            path,
-            [str(w).strip() for w in data.get("words", []) if str(w).strip()],
-            {str(k): str(v) for k, v in data.get("replacements", {}).items()},
-            [str(w).strip() for w in data.get("ignore", []) if str(w).strip()],
-        )
+            vf = cls(path)
+        else:
+            vf = cls(path, *_read(path))
+        vf._remember()
+        return vf
+
+    def _remember(self) -> None:
+        """What the file held when loaded: save() changes only what was changed since then."""
+        self._base = (list(self.words), dict(self.replacements), list(self.ignore))
 
     def save(self) -> None:
+        """Write the file. If it was changed on disk since it was loaded (by you in an editor, or
+        by another program keeping the list), those changes are kept: only what was added,
+        changed or removed here is applied on top of the file as it is now."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".toml.tmp")
+        base = getattr(self, "_base", None)
+        if base is not None and self.path.exists():
+            try:
+                disk = _read(self.path)
+            except ValueError:
+                disk = None                       # not valid right now: write ours
+            if disk is not None and disk != base:
+                self.words, self.replacements, self.ignore = _merge(base, (self.words, self.replacements, self.ignore),
+                                                                    disk)
+        header = "# Vocabulary - edited by you and by the session review. Order of `words` = priority."
+        try:                                      # keep a file's own heading comment
+            lead = []
+            for ln in self.path.read_text("utf-8").splitlines():
+                if not ln.startswith("#"):
+                    break
+                lead.append(ln)
+            if lead and not any(ln.startswith("# Vocabulary - edited by you") for ln in lead):
+                header = "\n".join(lead)
+        except OSError:
+            pass
+        tmp = self.path.with_name(self.path.name + ".tmp")
         tmp.write_text(dumps(
             {"words": self.words, "ignore": self.ignore, "replacements": self.replacements},
-            header="# Vocabulary - edited by you and by the session review. Order of `words` = priority.",
+            header=header,
             comments={
                 "words": "Hint words for the transcriber (most important first; ~50-70 names fit).",
                 "ignore": "Unusual words that are spelled correctly as transcribed - never asked about again.",
@@ -55,6 +80,31 @@ class VocabFile:
             },
         ), encoding="utf-8")
         os.replace(tmp, self.path)   # atomic: a crash mid-save never leaves a broken file
+        self._remember()
+
+    def merge_into(self, other: "VocabFile") -> int:
+        """Add this file's entries to `other` (theirs win where both have a replacement for the
+        same words). Returns how many entries were added."""
+        n = 0
+        low = {w.lower() for w in other.words}
+        for w in self.words:
+            if w.lower() not in low:
+                other.words.append(w)
+                low.add(w.lower())
+                n += 1
+        ig = {w.lower() for w in other.ignore}
+        for w in self.ignore:
+            if w.lower() not in ig:
+                other.ignore.append(w)
+                ig.add(w.lower())
+                n += 1
+        keys = {k.lower() for k in other.replacements}
+        for k, v in self.replacements.items():
+            if k.lower() not in keys:
+                other.replacements[k] = v
+                n += 1
+        return n
+
 
     def add_word(self, word: str, front: bool = True) -> None:
         low = {w.lower() for w in self.words}
@@ -68,6 +118,35 @@ class VocabFile:
         hit = [w for w in self.words if w.lower() in used_low]
         rest = [w for w in self.words if w.lower() not in used_low]
         self.words = hit + rest
+
+
+def _read(path: Path) -> tuple[list[str], dict[str, str], list[str]]:
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"{path} isn't a valid vocabulary file ({e})") from e
+    rep = data.get("replacements", {})
+    return ([str(w).strip() for w in data.get("words", []) if str(w).strip()],
+            {str(k): str(v) for k, v in (rep.items() if isinstance(rep, dict) else [])},
+            [str(w).strip() for w in data.get("ignore", []) if str(w).strip()])
+
+
+def _merge(base, mine, disk):
+    """Three-way merge: disk + what changed between base and mine."""
+    def lists(b, m, d):
+        bl, ml = {x.lower() for x in b}, {x.lower() for x in m}
+        removed = bl - ml
+        out = [x for x in d if x.lower() not in removed]
+        have = {x.lower() for x in out}
+        added = [x for x in m if x.lower() not in bl and x.lower() not in have]
+        return added + out                  # added here: at the front (as add_word does)
+    reps = dict(disk[1])
+    for k in set(base[1]) - set(mine[1]):
+        reps.pop(k, None)
+    for k, v in mine[1].items():
+        if base[1].get(k) != v:
+            reps[k] = v
+    return lists(base[0], mine[0], disk[0]), reps, lists(base[2], mine[2], disk[2])
 
 
 # A correction whose "heard as" is an everyday English word ("may" -> "Mae") is applied only
@@ -252,7 +331,9 @@ def hints_that_fit(vocab: "Vocabulary") -> int:
 
 def load_vocabulary(campaign_vocab: Path | None = None) -> Vocabulary:
     files = []
-    if campaign_vocab:
-        files.append(VocabFile.load(campaign_vocab))
-    files.append(VocabFile.load(COMMON_VOCAB_PATH))
+    for path in ([campaign_vocab] if campaign_vocab else []) + [COMMON_VOCAB_PATH]:
+        try:
+            files.append(VocabFile.load(path))
+        except ValueError:          # mid-edit in another program: without it this time
+            pass
     return compile_vocab(*files)

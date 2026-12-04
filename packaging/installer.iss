@@ -1,5 +1,5 @@
 ; Inno Setup script for Session Listener.
-;   ISCC packaging\installer.iss /DMyAppVersion=0.1.0 /DVariant=cpu /DSourceDir=<built app folder> /DOutputDir=<dir>
+;   ISCC packaging\installer.iss /DMyAppVersion=0.1.0 /DSourceDir=<built app folder> /DOutputDir=<dir>
 ;
 ; Installs per user (no admin prompt) to %LOCALAPPDATA%\Programs\Session Listener.
 ; Your settings, groups and sessions live in %LOCALAPPDATA%\SessionListener: updating or
@@ -8,11 +8,8 @@
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
 #endif
-#ifndef Variant
-  #define Variant "cpu"
-#endif
 #ifndef SourceDir
-  #define SourceDir "build\dist-" + Variant + "\SessionListener"
+  #define SourceDir "build\dist\SessionListener"
 #endif
 #ifndef OutputDir
   #define OutputDir "build\installer"
@@ -22,7 +19,7 @@
 #define MyAppExe "SessionListener.exe"
 
 [Setup]
-; Same AppId for both builds: installing one replaces the other.
+; Same AppId as the earlier separate CPU/GPU installers: this one replaces either.
 AppId={{6F1C5B8E-2D4A-4C5B-9E7A-3B8F0D2C1A94}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
@@ -36,7 +33,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
 OutputDir={#OutputDir}
-OutputBaseFilename=SessionListener-Setup-{#MyAppVersion}-{#Variant}
+OutputBaseFilename=SessionListener-Setup-{#MyAppVersion}
 SetupIconFile=build\app.ico
 UninstallDisplayIcon={app}\{#MyAppExe}
 Compression=lzma2/ultra64

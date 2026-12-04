@@ -6,6 +6,10 @@ the transcript editable in place (type, drag text between lines, split/join line
 text or click a name to change who said it. Edits are saved as you go (edited.jsonl) and are
 what gets exported. Export writes the transcript to the export folder; nothing here opens a new
 window.
+
+Sessions move between groups by drag and drop (hold Ctrl to copy), Cut / Copy / Paste (Ctrl+X/C/V
+in the list) or the right-click menu. Under a session's title: its place in its group's
+numbering (counted, a number of its own that later sessions continue from, or an extra session).
 """
 from __future__ import annotations
 
@@ -13,9 +17,10 @@ import html
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QDrag, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QGridLayout,
+    QAbstractItemView, QCheckBox, QGraphicsOpacityEffect, QGridLayout, QMenu, QSpinBox,
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
 )
@@ -40,9 +45,10 @@ EDIT_HINT = ("Editing. Type to fix the text, drag a selection to move it, Enter 
 
 
 class SessionRow(QWidget):
-    """Two lines: "Session 7" (its number in its group) or the date / date · duration · status."""
+    """Two lines: its title ("Session #7", its own name, "Extra session") or the date /
+    date · duration · status."""
 
-    def __init__(self, s: library.SessionSummary, recording: bool = False, number: int | None = None,
+    def __init__(self, s: library.SessionSummary, recording: bool = False, label: str | None = None,
                  show_group: bool = True):
         super().__init__()
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -54,7 +60,7 @@ class SessionRow(QWidget):
         from datetime import datetime
         yr = f" {s.start:%Y}" if s.start and s.start.year != datetime.now().year else ""
         when = f"{s.start:%a %d %b}{yr} · {s.start:%H:%M}" if s.start else s.dir.name
-        self.title = QLabel(s.name or (library.default_name(number) if number else when))
+        self.title = QLabel(label or when)
         self.title.setStyleSheet("font-weight: 600;")
         top.addWidget(self.title, 1)
         t = tokens()
@@ -67,12 +73,19 @@ class SessionRow(QWidget):
         self.status.setStyleSheet(f"color: {color}; font-size: 9pt;")
         top.addWidget(self.status)
         lay.addLayout(top)
-        bits = ([when] if number else []) + ([s.title] if show_group and not number else [])
+        bits = ([when] if label else []) + ([s.title] if show_group and not label else [])
         if s.duration_s:
             bits.append(library.duration_text(s.duration_s))
         self.sub = QLabel(" · ".join(bits))
         self.sub.setProperty("muted", True)
         lay.addWidget(self.sub)
+
+
+class _NumberSpin(QSpinBox):
+    """The mouse wheel scrolls the page, never changes the number."""
+
+    def wheelEvent(self, e) -> None:
+        e.ignore()
 
 
 class GroupHeader(QWidget):
@@ -95,7 +108,7 @@ class GroupHeader(QWidget):
         self.name.setStyleSheet("font-weight: 600; font-size: 10.5pt;")
         self.name.setWordWrap(True)
         grid.addWidget(self.name, 0, 1)
-        info = f"{n} session{'s' if n != 1 else ''}"
+        info = f"{n} session{'s' if n != 1 else ''}" if n else "No sessions"
         if pending:
             info += f" · <span style='color:{t.accent}'>{pending} to export</span>"
         self.count = QLabel(info)
@@ -113,6 +126,110 @@ class GroupHeader(QWidget):
 
 
 ALL = "__all__"
+MIME = "application/x-session-listener-sessions"
+
+
+class SessionList(QListWidget):
+    """The sessions list: drag sessions onto another group to move them (Ctrl: copy). The group
+    under the pointer is outlined while dragging."""
+    dropped = Signal(list, str, bool)          # session folders, group key ("" = no group), copy
+
+    def __init__(self):
+        super().__init__()
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDropIndicatorShown(False)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.hot: str | None = None            # group being dragged over
+
+    def chosen(self) -> list[Path]:
+        """The selected sessions (the current one if none is selected)."""
+        out = [Path(it.data(Qt.UserRole)) for it in self.selectedItems() if it.data(Qt.UserRole)]
+        cur = self.currentItem()
+        if not out and cur is not None and cur.data(Qt.UserRole):
+            out = [Path(cur.data(Qt.UserRole))]
+        return out
+
+    def group_at(self, pos) -> str | None:
+        it = self.itemAt(pos)
+        return None if it is None else (it.data(Qt.UserRole + 1) or "")
+
+    def startDrag(self, actions) -> None:
+        items = [it for it in self.selectedItems() if it.data(Qt.UserRole)]
+        if not items:
+            return
+        mime = QMimeData()
+        mime.setData(MIME, "\n".join(str(it.data(Qt.UserRole)) for it in items).encode("utf-8"))
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        w = self.itemWidget(items[0])
+        if w is not None:
+            pm = w.grab()
+            drag.setPixmap(pm)
+            drag.setHotSpot(QPoint(24, pm.height() // 2))
+        drag.exec(Qt.MoveAction | Qt.CopyAction, Qt.MoveAction)
+        self._set_hot(None)
+
+    def _set_hot(self, key: str | None) -> None:
+        if key != self.hot:
+            self.hot = key
+            self.viewport().update()
+
+    def dragEnterEvent(self, e) -> None:
+        if e.mimeData().hasFormat(MIME):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e) -> None:
+        key = self.group_at(e.position().toPoint()) if e.mimeData().hasFormat(MIME) else None
+        self._set_hot(key)
+        if key is None:
+            e.ignore()
+            return
+        e.setDropAction(Qt.CopyAction if e.modifiers() & Qt.ControlModifier else Qt.MoveAction)
+        e.accept()
+
+    def dragLeaveEvent(self, e) -> None:
+        self._set_hot(None)
+        super().dragLeaveEvent(e)
+
+    def dropEvent(self, e) -> None:
+        key = self.group_at(e.position().toPoint())
+        self._set_hot(None)
+        if key is None or not e.mimeData().hasFormat(MIME):
+            e.ignore()
+            return
+        dirs = [Path(x) for x in bytes(e.mimeData().data(MIME)).decode("utf-8").split("\n") if x]
+        copy = bool(e.modifiers() & Qt.ControlModifier)
+        e.setDropAction(Qt.CopyAction if copy else Qt.MoveAction)
+        e.accept()                              # never let the list reorder its own items
+        self.dropped.emit(dirs, key, copy)
+
+    def paintEvent(self, e) -> None:
+        super().paintEvent(e)
+        if self.hot is None:
+            return
+        rect = None
+        for i in range(self.count()):
+            it = self.item(i)
+            if not it.isHidden() and (it.data(Qt.UserRole + 1) or "") == self.hot:
+                r = self.visualItemRect(it)
+                rect = r if rect is None else rect.united(r)
+        if rect is None:
+            return
+        t = tokens()
+        p = QPainter(self.viewport())
+        p.setRenderHint(QPainter.Antialiasing)
+        fill = QColor(t.accent_soft)
+        fill.setAlpha(150)
+        p.setBrush(fill)
+        p.setPen(QPen(QColor(t.accent), 2))
+        p.drawRoundedRect(rect.adjusted(1, 1, -2, -2), 8, 8)
+        p.end()
 
 
 class LibraryPage(QWidget):
@@ -120,6 +237,7 @@ class LibraryPage(QWidget):
     character_set = Signal(object, object, str, str)
     vocab_changed = Signal()
     count_changed = Signal(int)          # sessions not exported yet
+    sessions_changed = Signal()          # moved, copied or renumbered (the live page's number may change)
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -134,6 +252,8 @@ class LibraryPage(QWidget):
         self.editing = False
         self._editing_for: Path | None = None
         self._save_timer = QTimer(self, singleShot=True, interval=700, timeout=self._save_edits)
+        self._clip: tuple[str, list[Path]] | None = None      # ("cut" | "copy", session folders)
+        self._num_timer = QTimer(self, singleShot=True, interval=700, timeout=self._number_typed)
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -158,10 +278,18 @@ class LibraryPage(QWidget):
         self.group_pick.currentIndexChanged.connect(lambda *_: self._fill_list())
         ll.addWidget(self.group_pick)
         self.folded: set[str] = set()          # groups folded away in the "All groups" list
-        self.list = QListWidget()
+        self.list = SessionList()
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setSpacing(1)
         self.list.currentItemChanged.connect(self._selected)
+        self.list.dropped.connect(lambda dirs, key, copy: self.transfer(dirs, key, copy))
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._list_menu)
+        self.list.setToolTip("Drag sessions onto another group to move them (hold Ctrl to copy). "
+                             "Right-click for more.")
+        for keys, fn in ((QKeySequence.Cut, lambda: self.clip("cut")), (QKeySequence.Copy, lambda: self.clip("copy")),
+                         (QKeySequence.Paste, lambda: self.paste())):
+            QShortcut(keys, self.list, fn, context=Qt.WidgetShortcut)
         ll.addWidget(self.list, 1)
         self.list_empty = QLabel("No sessions yet.\nRecordings appear here when you press Stop.")
         self.list_empty.setProperty("muted", True)
@@ -201,6 +329,31 @@ class LibraryPage(QWidget):
         self.r_meta.setProperty("muted", True)
         self.r_meta.setWordWrap(True)
         tcol.addWidget(self.r_meta)
+        self.num_row = QWidget()
+        nl = QHBoxLayout(self.num_row)
+        nl.setContentsMargins(0, 4, 0, 0)
+        nl.setSpacing(10)
+        self.num_spin = _NumberSpin()
+        self.num_spin.setRange(0, 9999)
+        self.num_spin.setPrefix("Session #")
+        self.num_spin.setToolTip("This session's number in its group. Sessions after it continue from it.")
+        self.num_spin.valueChanged.connect(lambda *_: self._num_timer.start())
+        self.num_spin.editingFinished.connect(self._number_typed)
+        nl.addWidget(self.num_spin)
+        self.num_extra = QCheckBox("Extra session (not numbered)")
+        self.num_extra.setToolTip("Leave this session out of the numbering, e.g. a one-off or a session 0 "
+                                  "you don't want counted. The sessions after it keep counting on.")
+        self.num_extra.toggled.connect(self._extra_toggled)
+        nl.addWidget(self.num_extra)
+        self.num_auto = QPushButton("Count automatically")
+        self.num_auto.setProperty("flat", True)
+        self.num_auto.setCursor(Qt.PointingHandCursor)
+        self.num_auto.setToolTip("Forget the number you set: count this session like the others")
+        self.num_auto.clicked.connect(lambda: self._set_numbering(None, True))
+        nl.addWidget(self.num_auto)
+        nl.addStretch(1)
+        tcol.addWidget(self.num_row)
+        self.num_row.hide()
         head.addLayout(tcol, 1)
         self.export_btn = QPushButton("Export")
         self.export_btn.setProperty("accent", True)
@@ -287,7 +440,7 @@ class LibraryPage(QWidget):
         self._fill_list(select=False)
         self.list_empty.setVisible(not self.summaries)
         self.list.setVisible(bool(self.summaries))
-        self.group_pick.setVisible(len(self._groups()) > 1)
+        self.group_pick.setVisible(sum(1 for g in self._groups() if g[2]) > 1)
         pending = sum(1 for s in self.summaries if s.status in UNEXPORTED)
         self.count_changed.emit(pending)
         if keep:
@@ -309,16 +462,36 @@ class LibraryPage(QWidget):
             by.setdefault(self._gkey(s), []).append(s)
         out = [(k, v[0].title, v) for k, v in by.items()]
         out.sort(key=lambda g: (g[0] == "", -max((x.start.timestamp() if x.start else 0) for x in g[2])))
+        if self.summaries:                            # groups without sessions: somewhere to drop them
+            for k, name in self._all_groups():
+                if k and k not in by:
+                    out.insert(len([g for g in out if g[0]]), (k, name, []))
         return out
 
-    def _numbers(self) -> dict[Path, int]:
-        """Each session's number in its group, oldest = 1 (sessions where nothing was said aren't counted)."""
-        nums: dict[Path, int] = {}
-        for _k, _n, ss_ in self._groups():
-            real = [x for x in reversed(ss_) if x.status != library.EMPTY]
-            for i, x in enumerate(real, 1):
-                nums[Path(x.dir)] = i
-        return nums
+    @staticmethod
+    def _all_groups() -> list[tuple[str, str]]:
+        """(slug, name) of every group, then ("", "No group")."""
+        from ..campaign import list_campaigns, load_campaign
+        out = []
+        for slug in list_campaigns():
+            try:
+                out.append((slug, load_campaign(slug).name))
+            except Exception:  # noqa: BLE001
+                out.append((slug, slug))
+        out.sort(key=lambda g: g[1].lower())
+        return out + [("", "No group")]
+
+    def _numbers(self) -> dict[Path, int | None]:
+        """Each session's number in its group (None: an extra session); see library.number_sessions."""
+        return library.number_sessions(self.summaries)
+
+    def _label(self, s: library.SessionSummary, nums: dict | None = None) -> str | None:
+        """A session's title: its own name, "Session #n" or "Extra session" (None: not numbered,
+        e.g. no group: show its date)."""
+        if s.name:
+            return s.name
+        nums = self._numbers() if nums is None else nums
+        return library.default_name(nums[Path(s.dir)]) if Path(s.dir) in nums else None
 
     def _fill_groups(self) -> None:
         cur = self.group_pick.currentData() or ALL
@@ -326,7 +499,8 @@ class LibraryPage(QWidget):
         self.group_pick.clear()
         self.group_pick.addItem(f"All groups ({len(self.summaries)})", ALL)
         for k, name, ss_ in self._groups():
-            self.group_pick.addItem(f"{name} ({len(ss_)})", k)
+            if ss_:
+                self.group_pick.addItem(f"{name} ({len(ss_)})", k)
         i = self.group_pick.findData(cur)
         self.group_pick.setCurrentIndex(i if i >= 0 else 0)
         self.group_pick.blockSignals(False)
@@ -369,7 +543,11 @@ class LibraryPage(QWidget):
                 it.setData(Qt.UserRole, str(s.dir))
                 it.setData(Qt.UserRole + 1, k)
                 row = SessionRow(s, recording=bool(rec and Path(s.dir) == rec),
-                                 number=nums.get(Path(s.dir)) if k else None, show_group=False)
+                                 label=self._label(s, nums), show_group=False)
+                if self._clip and self._clip[0] == "cut" and Path(s.dir) in self._clip[1]:
+                    fade = QGraphicsOpacityEffect(row)     # cut: waiting to be pasted
+                    fade.setOpacity(0.45)
+                    row.setGraphicsEffect(fade)
                 it.setSizeHint(QSize(240, row.sizeHint().height() + 10))
                 self.list.addItem(it)
                 self.list.setItemWidget(it, row)
@@ -482,8 +660,7 @@ class LibraryPage(QWidget):
             nums = self._numbers()
             for _i, it, sd in self._session_items():
                 if sd == d:
-                    self.list.setItemWidget(it, SessionRow(s, number=nums.get(d) if self._gkey(s) else None,
-                                                           show_group=False))
+                    self.list.setItemWidget(it, SessionRow(s, label=self._label(s, nums), show_group=False))
             self.count_changed.emit(sum(1 for x in self.summaries if x.status in UNEXPORTED))
 
     def _assign(self, t, name: str, speakers: list[str]) -> None:
@@ -577,9 +754,7 @@ class LibraryPage(QWidget):
         self._update_review_bar()
 
     def _show_header(self, s: library.SessionSummary) -> None:
-        num = self._numbers().get(Path(s.dir)) if self._gkey(s) else None
-        own = s.name or (library.default_name(num) if num else "")
-        self.r_title.setText(html.escape(s.title + (f" · {own}" if own else "")))
+        self._show_title(s)
         bits = []
         if s.start:
             bits.append(f"{s.start:%A %d %B %Y}, {s.start:%H:%M}" + (f"–{s.end:%H:%M}" if s.end else ""))
@@ -779,6 +954,203 @@ class LibraryPage(QWidget):
         self.character_set.emit(slug, uid, username, character)
         if self.current:
             self._load(self.current, keep_position=True)
+
+    # ================================================================== numbering
+    def _show_title(self, s: library.SessionSummary) -> None:
+        nums = self._numbers()
+        own = self._label(s, nums) or ""
+        self.r_title.setText(html.escape(s.title + (f" · {own}" if own else "")))
+        numbered = bool(s.campaign_slug) and s.status != library.EMPTY
+        self.num_row.setVisible(numbered)
+        if not numbered:
+            return
+        n = nums.get(Path(s.dir))
+        for w in (self.num_spin, self.num_extra):
+            w.blockSignals(True)
+        self.num_extra.setChecked(not s.numbered)
+        self.num_spin.setEnabled(s.numbered)
+        self.num_spin.setValue(n if n is not None else 0)
+        self.num_spin.setSpecialValueText("")
+        if not s.numbered:
+            self.num_spin.setSpecialValueText("Not numbered")
+            self.num_spin.setValue(0)
+        for w in (self.num_spin, self.num_extra):
+            w.blockSignals(False)
+        self._num_timer.stop()
+        self.num_auto.setVisible(s.numbered and s.number is not None)
+
+    def _current_summary(self) -> library.SessionSummary | None:
+        return next((x for x in self.summaries if self.current and Path(x.dir) == Path(self.current)), None)
+
+    def _number_typed(self) -> None:
+        self._num_timer.stop()
+        s = self._current_summary()
+        if s is None or not s.numbered or not self.num_spin.isEnabled():
+            return
+        v = self.num_spin.value()
+        if v != self._numbers().get(Path(s.dir)):
+            self._set_numbering(v, True)
+
+    def _extra_toggled(self, on: bool) -> None:
+        self._set_numbering(None, not on)
+
+    def _set_numbering(self, number: int | None, numbered: bool) -> None:
+        s = self._current_summary()
+        if s is None:
+            return
+        try:
+            if self._recording_dir() == Path(s.dir):      # session.json belongs to the engine
+                self.controller.set_session_numbering(number, numbered)
+            else:
+                library.set_numbering(Path(s.dir), number, numbered)
+        except Exception as e:  # noqa: BLE001
+            self.notice.show_message(f"Could not change the numbering: {html.escape(str(e))}", "error")
+            return
+        self._relist()
+        self.sessions_changed.emit()
+
+    def _relist(self) -> None:
+        """Re-read the sessions and redraw the list and the open session's title (not its text)."""
+        try:
+            self.summaries = library.list_summaries()
+        except Exception:  # noqa: BLE001
+            return
+        self._fill_groups()
+        self._fill_list(select=False)
+        s = self._current_summary()
+        if s is not None:
+            self._show_title(s)
+
+    # ================================================================== moving sessions
+    def clip(self, mode: str) -> None:
+        """Cut or copy the selected sessions (paste them into a group with Paste)."""
+        dirs = self.list.chosen()
+        if not dirs:
+            return
+        self._clip = (mode, dirs)
+        self._fill_list(select=False)
+        n = len(dirs)
+        what = f"{n} session{'s' if n != 1 else ''}"
+        verb = "Cut" if mode == "cut" else "Copied"
+        self.notice.show_message(f"{verb} {what}. Select a session in another group (or its heading) and "
+                                 f"press Ctrl+V, or right-click › Paste.", timeout_ms=6000)
+
+    def _paste_target(self) -> str | None:
+        it = self.list.currentItem()
+        if it is not None:
+            return it.data(Qt.UserRole + 1) or ""
+        pick = self.group_pick.currentData() or ALL
+        return None if pick == ALL else pick
+
+    def paste(self, key: str | None = None) -> None:
+        if not self._clip:
+            return
+        key = self._paste_target() if key is None else key
+        if key is None:
+            self.notice.show_message("Select a group (or one of its sessions) to paste into.", timeout_ms=4000)
+            return
+        mode, dirs = self._clip
+        if mode == "cut":
+            self._clip = None
+        self.transfer(dirs, key, copy=(mode == "copy"))
+
+    def _group_name(self, key: str) -> str:
+        return next((n for k, n in self._all_groups() if k == key), key or "No group")
+
+    def transfer(self, dirs: list[Path], key: str, copy: bool = False) -> None:
+        """Move (or copy) sessions into group `key` ("" = no group)."""
+        rec = self._recording_dir()
+        skipped = [d for d in dirs if rec and Path(d) == rec]
+        dirs = [Path(d) for d in dirs if d not in skipped and Path(d).exists()]
+        if self.current and Path(self.current) in dirs:
+            self.commit_edits()
+        name = self._group_name(key)
+        if not dirs:
+            if skipped:
+                self.notice.show_message("The session being recorded can't be moved here: change its group "
+                                         "in the picker on the Live page.", timeout_ms=7000)
+            return
+        before = {d: library.group_state(d) for d in dirs}
+
+        def work():
+            done = []
+            for d in dirs:
+                if copy:
+                    done.append(library.copy_session(d, key or None))
+                elif library.move_session(d, key or None):
+                    done.append(d)
+            return done
+
+        self.notice.show_progress(("Copying" if copy else "Moving") + " ...")
+        run_task(self, work, on_done=lambda done: self._transferred(done, before, name, copy, skipped),
+                 on_error=lambda m: (self.notice.show_message(f"Could not {'copy' if copy else 'move'}: "
+                                                              f"{html.escape(m)}", "error"), self.refresh()),
+                 name="move-sessions")
+
+    def _transferred(self, done: list[Path], before: dict, name: str, copy: bool, skipped: list) -> None:
+        self._clip = None if self._clip and self._clip[0] == "cut" else self._clip
+        self.refresh(select=done[0] if done else None)
+        self.sessions_changed.emit()
+        n = len(done)
+        what = f"{n} session{'s' if n != 1 else ''}"
+        note = " (not the one being recorded)" if skipped else ""
+        if not done:
+            self.notice.show_message(f"Already in <b>{html.escape(name)}</b>{note}.", timeout_ms=4000)
+            return
+        if copy:
+            self.notice.show_message(f"Copied {what} to <b>{html.escape(name)}</b>{note}.", "success",
+                                     timeout_ms=8000, actions=[("Undo", lambda: self._undo_copy(done), "flat")])
+        else:
+            self.notice.show_message(f"Moved {what} to <b>{html.escape(name)}</b>{note}.", "success",
+                                     timeout_ms=8000, actions=[("Undo", lambda: self._undo_move(done, before), "flat")])
+
+    def _undo_move(self, done: list[Path], before: dict) -> None:
+        try:
+            for d in done:
+                library.restore_group(d, before[d])
+        except Exception as e:  # noqa: BLE001
+            self.notice.show_message(f"Could not undo: {html.escape(str(e))}", "error")
+        self.refresh(select=done[0])
+        self.sessions_changed.emit()
+
+    def _undo_copy(self, done: list[Path]) -> None:
+        if self.current and Path(self.current) in done:
+            self._save_timer.stop()
+            self.set_editing(False)
+            self.current, self.reading = None, None
+        try:
+            for d in done:
+                library.delete(d)
+        except Exception as e:  # noqa: BLE001
+            self.notice.show_message(f"Could not undo: {html.escape(str(e))}", "error")
+        self.refresh()
+        self.sessions_changed.emit()
+
+    def _list_menu(self, pos) -> None:
+        it = self.list.itemAt(pos)
+        key = self.list.group_at(pos)
+        if it is not None and it.data(Qt.UserRole) and not it.isSelected():
+            self.list.setCurrentItem(it)           # right-click a session: act on that one
+        dirs = self.list.chosen() if it is not None and it.data(Qt.UserRole) else []
+        menu = QMenu(self)
+        if dirs:
+            menu.addAction("Cut", lambda: self.clip("cut"), QKeySequence.Cut)
+            menu.addAction("Copy", lambda: self.clip("copy"), QKeySequence.Copy)
+        if self._clip and key is not None:
+            n = len(self._clip[1])
+            menu.addAction(f"Paste {n} session{'s' if n != 1 else ''} into {self._group_name(key)}",
+                           lambda: self.paste(key), QKeySequence.Paste)
+        if dirs:
+            here = {(x.campaign_slug or "") for x in self.summaries if Path(x.dir) in dirs}
+            move = menu.addMenu("Move to")
+            copy = menu.addMenu("Copy to")
+            for k, name in self._all_groups():
+                a = move.addAction(name, lambda k=k: self.transfer(dirs, k))
+                a.setEnabled(here != {k})
+                copy.addAction(name, lambda k=k: self.transfer(dirs, k, copy=True))
+        if menu.isEmpty():
+            return
+        menu.exec(self.list.viewport().mapToGlobal(pos))
 
     # ================================================================== actions
     def export_current(self) -> None:

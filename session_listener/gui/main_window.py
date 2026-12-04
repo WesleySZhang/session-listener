@@ -266,6 +266,7 @@ class MainWindow(QMainWindow):
         self.library = LibraryPage(self.controller)
         self.library.count_changed.connect(lambda n: self._nav_rows[SESSIONS].set_count(n))
         self.library.vocab_changed.connect(self._reload_live_vocab)
+        self.library.sessions_changed.connect(lambda: self._refresh_name(force=True))
         self.library.character_set.connect(
             lambda slug, uid, user, ch: self._set_character_for(slug, {"uid": uid, "username": user}, ch))
         self.stack.addWidget(self.library)
@@ -273,6 +274,9 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(QWidget())
         self.setCentralWidget(central)
         self.nav.setCurrentRow(LIVE)
+        self._vocab_stamp = None
+        self._vocab_timer = QTimer(self, interval=3000, timeout=self._check_vocab_files)
+        self._vocab_timer.start()
 
     def _build_live(self) -> QWidget:
         page = QWidget()
@@ -426,6 +430,7 @@ class MainWindow(QMainWindow):
                 import copy
                 page = SettingsPage(copy.deepcopy(self.controller.cfg), parent=self)
                 page.saved.connect(self._settings_saved)
+                page.gpu_ready.connect(self._gpu_ready)
         except Exception as e:  # noqa: BLE001
             page = QWidget()
             page.setObjectName("page")
@@ -531,6 +536,38 @@ class MainWindow(QMainWindow):
     def _campaign_saved(self, slug: str) -> None:
         self.reload_campaigns(slug)
         self.refresh_players()
+        refresh = getattr(self.controller, "refresh_campaign", None)
+        if refresh:
+            try:
+                refresh(slug)
+            except Exception as e:  # noqa: BLE001
+                self._on_log(f"Could not apply the group's settings to this session: {e}")
+
+    def _check_vocab_files(self) -> None:
+        """A vocabulary file was changed outside the app (an editor, another tool keeping the
+        list) while recording: use it from the next line on."""
+        files = getattr(self.controller, "vocab_files", lambda: [])()
+        stamp = []
+        for f in files:
+            try:
+                stamp.append((str(f), Path(f).stat().st_mtime))
+            except OSError:
+                stamp.append((str(f), None))
+        if files and self._vocab_stamp is not None and stamp != self._vocab_stamp                 and [x[0] for x in stamp] == [x[0] for x in self._vocab_stamp]:
+            self._reload_live_vocab()
+            self._on_log("Vocabulary file changed: using the new version.")
+        self._vocab_stamp = stamp if files else None
+
+    def _gpu_ready(self) -> None:
+        """GPU support was downloaded: load the speech model again so it runs on the GPU."""
+        self.controller._model_setting = None
+        if self.state in ("idle", "error"):
+            self.controller.load_model_async()
+            self.notice.show_message("GPU support is ready. Loading the speech model on your graphics card ...",
+                                     "success", timeout_ms=6000)
+        else:
+            self.notice.show_message("GPU support is ready. It's used from the next session.", "success",
+                                     timeout_ms=6000)
 
     def _settings_saved(self, cfg: dict) -> None:
         self.controller.apply_config(cfg)

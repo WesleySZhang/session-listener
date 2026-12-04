@@ -1,11 +1,11 @@
-# Builds the installers and publishes a GitHub release whenever the version changes.
+# Builds the installer and publishes a GitHub release whenever the version changes.
 #
 # To release an update: raise __version__ in session_listener/__init__.py and push to main.
 # If that version is already released, nothing is built. Run it by hand from the Actions tab
 # ("Run workflow") to retry a release that failed.
 #
-# Each build uploads its installer straight to a draft release (release files don't count
-# against the Actions storage quota); the draft is published once the builds are done.
+# The build uploads the installer straight to a draft release (release files don't count
+# against the Actions storage quota); the draft is published once it's there.
 name: Release
 
 on:
@@ -51,10 +51,6 @@ jobs:
   build:
     needs: version
     if: needs.version.outputs.build == 'true'
-    strategy:
-      fail-fast: false            # a problem with one installer doesn't stop the other
-      matrix:
-        variant: [cpu, gpu]
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -71,9 +67,9 @@ jobs:
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup -y --no-progress
           }
-      - name: Build the ${{ matrix.variant }} installer (with self-test)
+      - name: Build the installer (with self-test)
         shell: pwsh
-        run: ./packaging/build.ps1 -Variant ${{ matrix.variant }} -Python python
+        run: ./packaging/build.ps1 -Python python
       - name: Upload it to the release
         shell: pwsh
         run: |

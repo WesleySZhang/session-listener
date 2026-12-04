@@ -3,7 +3,8 @@
 #   python -m PyInstaller packaging/session_listener.spec --noconfirm
 #
 # Environment:
-#   SL_VARIANT   cpu | gpu   (gpu bundles the NVIDIA CUDA/cuDNN libraries; default cpu)
+# One app for every PC: NVIDIA's CUDA libraries aren't bundled; the app downloads them when
+# you ask for GPU support in Settings (gpu_runtime).
 #   SL_HELPER    folder with the self-contained DiscordAudioCapture.exe (default packaging/build/helper)
 import os
 from pathlib import Path
@@ -11,7 +12,6 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 ROOT = Path(SPECPATH).parent
-VARIANT = os.environ.get("SL_VARIANT", "cpu")
 HELPER = Path(os.environ.get("SL_HELPER", ROOT / "packaging" / "build" / "helper"))
 
 datas = [
@@ -24,14 +24,6 @@ datas += collect_data_files("_sounddevice_data")       # PortAudio DLL
 binaries = [(str(HELPER / "DiscordAudioCapture.exe"), "bin")]
 binaries += collect_dynamic_libs("ctranslate2")
 binaries += collect_dynamic_libs("onnxruntime")
-
-if VARIANT == "gpu":
-    # gpu.add_cuda_dll_dirs() looks for <bundle>/nvidia/<package>/bin
-    import nvidia
-    base = Path(list(nvidia.__path__)[0])
-    for pkg in sorted(p for p in base.iterdir() if (p / "bin").is_dir()):
-        for dll in (pkg / "bin").glob("*.dll"):
-            binaries.append((str(dll), f"nvidia/{pkg.name}/bin"))
 
 # Qt parts the app doesn't use (keeps the download smaller)
 excludes = [

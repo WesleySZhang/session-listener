@@ -5,6 +5,7 @@ campaigns/<slug>/vocabulary.toml  (grows as you review sessions)
 """
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -43,14 +44,21 @@ class Campaign:
     name: str
     characters: dict[str, str] = field(default_factory=dict)  # username or id -> character
     wiki_raw_dir: str = ""
+    vocabulary_file: str = ""      # a file of your own (e.g. in a notes folder); "" = the group folder's
 
     @property
     def dir(self) -> Path:
         return CAMPAIGNS_DIR / self.slug
 
     @property
-    def vocab_path(self) -> Path:
+    def own_vocab_path(self) -> Path:
         return self.dir / "vocabulary.toml"
+
+    @property
+    def vocab_path(self) -> Path:
+        if self.vocabulary_file.strip():
+            return Path(os.path.expandvars(self.vocabulary_file.strip())).expanduser()
+        return self.own_vocab_path
 
     def vocab_file(self) -> VocabFile:
         return VocabFile.load(self.vocab_path)
@@ -62,6 +70,20 @@ class Campaign:
         return None
 
 
+def campaign_meta(meta: dict, campaign: "Campaign | None") -> dict:
+    """session.json changes that put a session in another group (or none): its group, and its
+    people's custom names from that group (the old group's names go)."""
+    parts = {}
+    for uid, p in (meta.get("participants") or {}).items():
+        p = {k: v for k, v in p.items() if k != "character"}
+        ch = campaign.character_for(uid, p.get("username")) if campaign else None
+        if ch:
+            p["character"] = ch
+        parts[uid] = p
+    return {"campaign_slug": campaign.slug if campaign else None,
+            "campaign": campaign.name if campaign else None, "participants": parts}
+
+
 def load_campaign(slug: str) -> Campaign:
     path = CAMPAIGNS_DIR / slug / "campaign.toml"
     if not path.exists():
@@ -69,7 +91,7 @@ def load_campaign(slug: str) -> Campaign:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     return Campaign(slug, data.get("name", slug),
                     {str(k): str(v) for k, v in data.get("characters", {}).items()},
-                    data.get("wiki_raw_dir", ""))
+                    data.get("wiki_raw_dir", ""), str(data.get("vocabulary_file", "") or ""))
 
 
 def create_campaign(name: str) -> Campaign:
@@ -96,9 +118,11 @@ def save_campaign(c: Campaign) -> None:
     path = c.dir / "campaign.toml"
     tmp = path.with_suffix(".toml.tmp")
     tmp.write_text(dumps(
-        {"name": c.name, "wiki_raw_dir": c.wiki_raw_dir, "characters": dict(c.characters)},
+        {"name": c.name, "wiki_raw_dir": c.wiki_raw_dir, "vocabulary_file": c.vocabulary_file,
+         "characters": dict(c.characters)},
         header="# Group settings (edited in the app's Group page, or by hand).",
         comments={"wiki_raw_dir": 'Where finished transcripts go. "" = use config.toml [export].',
+                  "vocabulary_file": 'This group\'s vocabulary, if kept in a file of your own. "" = vocabulary.toml in this folder.',
                   "characters": 'Discord @username (or user ID) = custom name. Lines become "Custom name (Discord name)".'},
     ), encoding="utf-8")
     os.replace(tmp, path)

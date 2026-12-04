@@ -227,7 +227,10 @@ class VocabularyPage(QWidget):
     def path_for(self, key: str) -> Path:
         if key == COMMON:
             return vocab_mod.COMMON_VOCAB_PATH
-        return campaign_mod.Campaign(key, key).vocab_path
+        try:
+            return campaign_mod.load_campaign(key).vocab_path      # it may be a file of your own
+        except Exception:  # noqa: BLE001
+            return campaign_mod.Campaign(key, key).vocab_path
 
     def _fill_selector(self, select: str) -> None:
         self.selector.blockSignals(True)
@@ -281,15 +284,24 @@ class VocabularyPage(QWidget):
                                      "will overwrite the file.", kind="error")
             self.vocab = VocabFile(path)
         self._mtime = self._file_mtime()
-        self.path_label.setText(_short(path) + ("" if path.exists() else "  (created on your first change)"))
+        self.path_label.setText(self._where(path) + ("" if path.exists() else "  (created on your first change)"))
         self._undo_state = None
         self._populate(keep_view=keep_view)
         self._saved_state = self.state()
         self._update_counts()
         self.status.clear()
 
+    def _where(self, path) -> str:
+        own = self._current_key not in (None, COMMON) and Path(path) != campaign_mod.Campaign(
+            self._current_key, self._current_key).own_vocab_path
+        return (f"Kept in your file: {path}  (set on the Group page; edits made there are picked up)"
+                if own else _short(path))
+
     def showEvent(self, e) -> None:
         super().showEvent(e)
+        if self._current_key not in (None, COMMON) and self.vocab is not None                 and Path(self.path_for(self._current_key)) != Path(self.vocab.path):
+            self.reload()                         # the group now keeps its vocabulary elsewhere
+            return
         if self.vocab is not None and self._file_mtime() != self._mtime:
             self.reload()
 
@@ -412,9 +424,13 @@ class VocabularyPage(QWidget):
         except Exception as e:
             self.notice.show_message(f"Could not save {self.vocab.path}: {e}", kind="error")
             return False
+        merged = (list(self.vocab.words), dict(self.vocab.replacements), list(self.vocab.ignore))
+        if merged != (list(words), dict(reps), list(ignore)):
+            self._populate(keep_view=True)        # the file had changed elsewhere: show both
+            st = self.state()
         self._saved_state = st
         self._mtime = self._file_mtime()
-        self.path_label.setText(_short(self.vocab.path))
+        self.path_label.setText(self._where(self.vocab.path))
         self._flash_saved()
         self._update_counts()
         self._schedule_tidy()

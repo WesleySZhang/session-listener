@@ -46,7 +46,10 @@ resume_within_min = 30
 unknown_threshold = 2.0
 
 [transcription]
-# "auto" picks by hardware: CUDA GPU -> large-v3 (float16), CPU -> small (int8).
+# Where the speech model runs: "auto" (an NVIDIA graphics card when GPU support is
+# downloaded, else the CPU), "gpu" or "cpu". AMD and Intel graphics cards run on the CPU.
+device = "auto"
+# "auto" picks by where it runs: GPU -> large-v3 (float16), CPU -> small (int8).
 # Or set explicitly: tiny, base, small, medium, large-v3, distil-large-v3 ...
 model = "auto"
 # "" = auto-detect language, or e.g. "en".

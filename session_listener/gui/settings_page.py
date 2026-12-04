@@ -7,7 +7,8 @@ import re
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QLineEdit, QSpinBox, QWidget,
+    QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+    QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import config as config_mod
@@ -101,10 +102,103 @@ class SettingsPage(QWidget):
         for w in (self.name_source, self.mic_device):
             w.currentIndexChanged.connect(self._update_buttons)
         self.model.currentTextChanged.connect(self._update_buttons)
+        self.device.currentIndexChanged.connect(self._update_buttons)
+        self._gpu_cancel = None
+        self._gpu_count = None
+        self._gpu_refresh()
         for w in (self.latency, self.resume, self.threshold):
             w.valueChanged.connect(self._update_buttons)
             w.setButtonSymbols(QAbstractSpinBox.NoButtons)   # type or arrow keys; no fiddly steppers
         self.load(cfg)
+
+    # ------------------------------------------------------------------ GPU support
+    gpu_progress = Signal(int, int)
+    gpu_finished = Signal(str)          # "" = done, else the error ("cancelled")
+
+    def _gpu_refresh(self) -> None:
+        from .. import gpu_runtime
+        if self._gpu_count is None:
+            try:
+                from ..gpu import nvidia_gpus
+                self._gpu_count = nvidia_gpus()
+            except Exception:  # noqa: BLE001
+                self._gpu_count = 0
+        busy = self._gpu_cancel is not None
+        self.gpu_bar.setVisible(busy)
+        muted = "color: palette(placeholder-text);"
+        if busy:
+            return
+        if gpu_runtime.downloaded():
+            self.gpu_status.setText("Downloaded. The speech model runs on your NVIDIA graphics card.")
+            self.gpu_btn.setText("Remove GPU support")
+            self.gpu_btn.setVisible(True)
+        elif gpu_runtime.env_libraries():
+            self.gpu_status.setText("Included (running from source).")
+            self.gpu_btn.setVisible(False)
+        elif self._gpu_count:
+            self.gpu_status.setText(f"An NVIDIA graphics card was found. Download GPU support "
+                                    f"({gpu_runtime.size_text(gpu_runtime.DOWNLOAD_BYTES)}, once) to transcribe "
+                                    f"much faster with the most accurate model.")
+            self.gpu_btn.setText("Download GPU support")
+            self.gpu_btn.setVisible(True)
+        else:
+            self.gpu_status.setText("No NVIDIA graphics card found: the speech model runs on the processor. "
+                                    "(AMD and Intel graphics cards aren't supported by the speech engine.)")
+            self.gpu_btn.setVisible(False)
+        self.gpu_status.setStyleSheet("" if self._gpu_count else muted)
+
+    def _gpu_clicked(self) -> None:
+        from .. import gpu_runtime
+        if self._gpu_cancel is not None:
+            self._gpu_cancel.set()
+            return
+        if gpu_runtime.downloaded():
+            gpu_runtime.remove()
+            self.gpu_status.setText("Removed. Fully gone after Session Listener restarts.")
+            self.gpu_btn.setVisible(False)
+            return
+        import threading
+        self._gpu_cancel = threading.Event()
+        cancel = self._gpu_cancel
+        self.gpu_btn.setText("Cancel")
+        self.gpu_bar.setValue(0)
+        self.gpu_bar.setVisible(True)
+        self.gpu_status.setText("Downloading GPU support ...")
+        try:
+            self.gpu_progress.disconnect()
+            self.gpu_finished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+        self.gpu_progress.connect(self._gpu_progress)
+        self.gpu_finished.connect(self._gpu_done)
+
+        def work():
+            try:
+                gpu_runtime.download(lambda d, t: self.gpu_progress.emit(d, t), cancel)
+                self.gpu_finished.emit("")
+            except gpu_runtime.Cancelled:
+                self.gpu_finished.emit("cancelled")
+            except Exception as e:  # noqa: BLE001
+                self.gpu_finished.emit(f"{type(e).__name__}: {e}")
+        threading.Thread(target=work, name="gpu-download", daemon=True).start()
+
+    def _gpu_progress(self, done: int, total: int) -> None:
+        from .. import gpu_runtime
+        self.gpu_bar.setValue(int(1000 * done / max(1, total)))
+        self.gpu_status.setText(f"Downloading GPU support ... {gpu_runtime.size_text(done)} of "
+                                f"{gpu_runtime.size_text(total)}")
+
+    def _gpu_done(self, err: str) -> None:
+        self._gpu_cancel = None
+        self._gpu_refresh()
+        if err == "cancelled":
+            self.gpu_status.setText("Download cancelled. Download again to continue where it stopped.")
+        elif err:
+            self.gpu_status.setText(f"Download failed: {err}")
+        else:
+            self.gpu_ready.emit()
+
+    gpu_ready = Signal()                 # downloaded: reload the model to use the GPU
 
     # ------------------------------------------------------------------ building
     def _build_general(self, b) -> None:
@@ -161,11 +255,36 @@ class SettingsPage(QWidget):
     def _build_transcription(self, b) -> None:
         section(b, "Transcription", "Model changes take effect after the model is reloaded.")
         g = FormGrid()
+        self.device = Combo()
+        for label, key in (("Automatic", "auto"), ("NVIDIA graphics card (GPU)", "gpu"), ("Processor (CPU)", "cpu")):
+            self.device.addItem(label, key)
+        g.add("Run on", self.device, "Automatic uses an NVIDIA graphics card when GPU support is downloaded, "
+                                     "otherwise the processor. AMD and Intel graphics cards run on the processor.")
+        gw = QWidget()
+        gl = QVBoxLayout(gw)
+        gl.setContentsMargins(0, 0, 0, 0)
+        gl.setSpacing(6)
+        self.gpu_status = QLabel()
+        self.gpu_status.setWordWrap(True)
+        gl.addWidget(self.gpu_status)
+        row = QHBoxLayout()
+        self.gpu_btn = QPushButton()
+        self.gpu_btn.setCursor(Qt.PointingHandCursor)
+        self.gpu_btn.clicked.connect(self._gpu_clicked)
+        row.addWidget(self.gpu_btn)
+        self.gpu_bar = QProgressBar()
+        self.gpu_bar.setRange(0, 1000)
+        self.gpu_bar.setTextVisible(False)
+        self.gpu_bar.setMaximumHeight(8)
+        row.addWidget(self.gpu_bar, 1)
+        gl.addLayout(row)
+        g.add("GPU support", gw, "")
         self.model = Combo()
         self.model.setEditable(True)
         self.model.addItems(MODELS)
         g.add("Whisper model", self.model,
-              '"auto" picks by hardware: a CUDA GPU gets large-v3, a CPU gets small.')
+              '"auto" picks by where it runs: the GPU gets large-v3 (most accurate), the processor gets small. '
+              "Bigger models are more accurate but slower: tiny, base, small, medium, large-v3.")
         self.language = QLineEdit()
         self.language.setPlaceholderText("Auto-detect")
         g.add("Language", self.language, 'A language code such as "en". Empty = auto-detect.')
@@ -251,6 +370,8 @@ class SettingsPage(QWidget):
             self.save_audio.setEnabled(self.record_audio.isChecked())
 
             self.model.setCurrentText(str(self._get("transcription", "model", "auto")))
+            i = self.device.findData(str(self._get("transcription", "device", "auto")))
+            self.device.setCurrentIndex(max(0, i))
             self.language.setText(str(self._get("transcription", "language", "") or ""))
             self.latency.setValue(int(self._get("attribution", "latency_offset_ms", 0) or 0))
 
@@ -287,6 +408,7 @@ class SettingsPage(QWidget):
         sec("review")["unknown_threshold"] = round(float(self.threshold.value()), 2)
         t = sec("transcription")
         t["model"] = self.model.currentText().strip() or "auto"
+        t["device"] = self.device.currentData() or "auto"
         t["language"] = self.language.text().strip()
         sec("attribution")["latency_offset_ms"] = int(self.latency.value())
         return cfg

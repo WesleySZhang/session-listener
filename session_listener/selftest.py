@@ -80,8 +80,8 @@ def run(load_model: bool = True) -> int:
         return "tiny model ran on the GPU"
 
     def gpu_bundled():
-        from .paths import FROZEN, RESOURCES
-        return FROZEN and (RESOURCES / "nvidia").is_dir()
+        from . import gpu_runtime
+        return gpu_runtime.downloaded()          # GPU support downloaded into this data folder
 
     step("config", config)
     step("capture helper", helper)

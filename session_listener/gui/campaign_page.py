@@ -2,6 +2,8 @@
 Discord user -> custom name mapping (stored as a "campaign" on disk). Errors appear in the page's inline notice."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import json
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -74,6 +76,13 @@ class CampaignPage(QWidget):
         self.wiki_dir.textChanged.connect(self._update_dirty)
         g.add("Export folder", with_button(self.wiki_dir, button("Browse…", "", self._browse_wiki)),
               "Where this group's finished transcripts go. Empty = the export folder from Settings.")
+        self.vocab_file = QLineEdit()
+        self.vocab_file.setPlaceholderText("Kept in the group's folder")
+        self.vocab_file.textChanged.connect(self._update_dirty)
+        g.add("Vocabulary file", with_button(self.vocab_file, button("Browse…", "", self._browse_vocab)),
+              "Keep this group's vocabulary (names, terms, corrections) in a file of your own, for example in "
+              "a notes folder that you or another tool keep up to date. It's read before and during every "
+              "session, and your fixes are added to it. Empty = the group's folder.")
         b.addLayout(g)
 
         section(b, "Custom names",
@@ -168,6 +177,8 @@ class CampaignPage(QWidget):
         self.name.blockSignals(False)
         self.wiki_dir.setText("" if self.is_new else self._existing.wiki_raw_dir)
         self.wiki_dir.setCursorPosition(0)
+        self.vocab_file.setText("" if self.is_new else self._existing.vocabulary_file)
+        self.vocab_file.setCursorPosition(0)
         self.table.setRowCount(0)
         if not self.is_new:
             for k, v in self._existing.characters.items():
@@ -185,7 +196,7 @@ class CampaignPage(QWidget):
         for r in range(self.table.rowCount()):
             k, v = self.table.item(r, 0), self.table.item(r, 1)
             rows.append(((k.text().strip() if k else ""), (v.text().strip() if v else "")))
-        return self.name.text().strip(), self.wiki_dir.text().strip(), tuple(rows)
+        return self.name.text().strip(), self.wiki_dir.text().strip(), self.vocab_file.text().strip(), tuple(rows)
 
     def is_dirty(self) -> bool:
         return self._state() != getattr(self, "_baseline", None)
@@ -212,6 +223,29 @@ class CampaignPage(QWidget):
         slug = slugify(name)
         taken = slug in campaign_mod.list_campaigns()
         self.slug_label.setText(f"campaigns/{slug}" + ("  (already exists, choose another name)" if taken else ""))
+
+    def _browse_vocab(self) -> None:
+        start = self.vocab_file.text().strip() or str(Path.home() / "vocabulary.toml")
+        f, _ = QFileDialog.getSaveFileName(self, "Vocabulary file", start, "Vocabulary file (*.toml)",
+                                          options=QFileDialog.DontConfirmOverwrite)
+        if f:
+            self.vocab_file.setText(f if f.lower().endswith(".toml") else f + ".toml")
+
+    def _move_vocabulary(self, c, old_path: Path) -> str:
+        """The group's vocabulary file changed: what the old one held is added to the new one
+        (nothing is lost; entries already in the new file win). Returns a note for the user."""
+        from ..vocabulary import VocabFile
+        new_path = c.vocab_path
+        if Path(old_path) == Path(new_path):
+            return ""
+        new = VocabFile.load(new_path)            # ValueError: not a vocabulary file
+        old = VocabFile.load(old_path) if Path(old_path).exists() else VocabFile(Path(old_path))
+        n = old.merge_into(new)
+        if n or not new_path.exists():
+            new.save()
+        where = "the group's folder" if new_path == c.own_vocab_path else str(new_path)
+        return (f" Vocabulary now kept in {where}" +
+                (f" ({n} entr{'ies' if n != 1 else 'y'} from the previous list added)." if n else "."))
 
     def _browse_wiki(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Export folder", self.wiki_dir.text())
@@ -388,6 +422,14 @@ class CampaignPage(QWidget):
             else:
                 c = self._existing
                 c.name = name
+            vf = self.vocab_file.text().strip()
+            if vf and not vf.lower().endswith(".toml"):
+                self.notice.show_message("The vocabulary file must be a .toml file.", kind="error")
+                self.vocab_file.setFocus()
+                return False
+            old_vocab = c.vocab_path
+            c.vocabulary_file = vf
+            vocab_note = self._move_vocabulary(c, old_vocab)
             c.wiki_raw_dir = self.wiki_dir.text().strip()
             c.characters = chars
             campaign_mod.save_campaign(c)
@@ -399,7 +441,7 @@ class CampaignPage(QWidget):
                       if (self.table.item(r, 0) and self.table.item(r, 0).text().strip())) - len(chars)
         self.load(c.slug)
         self.campaign = c
-        msg = "Group created." if created else "Group saved."
+        msg = ("Group created." if created else "Group saved.") + vocab_note
         if skipped > 0:
             msg += f" {skipped} row{'s' if skipped != 1 else ''} without a custom name were left out."
         self.notice.show_message(msg, kind="success", timeout_ms=None if skipped > 0 else 2500)

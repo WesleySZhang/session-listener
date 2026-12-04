@@ -105,7 +105,7 @@ class SessionEngine:
             return
         if self._choice is None:
             self.log("Detecting hardware ...")
-            self._choice = choose_whisper(self.cfg["transcription"]["model"])
+            self._choice = choose_whisper(self.cfg["transcription"]["model"], self.cfg["transcription"].get("device", "auto"))
             self.log(f"Whisper: {self._choice.model} on {self._choice.device} - {self._choice.reason}")
         v = self.base_vocab
         if v.words or v.replacements:
@@ -268,15 +268,8 @@ class SessionEngine:
         lines are relabelled from the group when read or exported)."""
         self.campaign = campaign
         if self.store:
-            parts = {}
-            for uid, p in (self.store.meta.get("participants") or {}).items():
-                p = {k: v for k, v in p.items() if k != "character"}   # the old group's names go
-                ch = campaign.character_for(uid, p.get("username")) if campaign else None
-                if ch:
-                    p["character"] = ch
-                parts[uid] = p
-            self.store.save_meta(campaign_slug=campaign.slug if campaign else None,
-                                 campaign=campaign.name if campaign else None, participants=parts)
+            from .campaign import campaign_meta
+            self.store.save_meta(**campaign_meta(self.store.meta, campaign))
         self.reload_vocabulary()
 
     def set_character(self, uid: str, character: str) -> None:

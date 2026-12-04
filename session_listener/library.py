@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import session_store as ss
+from .campaign import campaign_meta
 from .review import ReviewSession, complete_review, prepare_review
 
 NEEDS_REVIEW, EXPORTED, REVIEWED, EMPTY = "needs_review", "exported", "reviewed", "empty"
@@ -32,6 +33,8 @@ class SessionSummary:
     exported_to: str | None = None
     parts: int = 1
     name: str | None = None      # the session's own name (set on the live page), else "Session #n"
+    number: int | None = None    # a number you set (later sessions continue from it); None = counted
+    numbered: bool = True        # False: an extra session, left out of the numbering
 
     @property
     def duration_s(self) -> float:
@@ -84,7 +87,9 @@ def summarize(d: Path) -> SessionSummary:
         status = REVIEWED
     return SessionSummary(d, meta.get("campaign"), meta.get("campaign_slug"), start, end, people, status,
                           meta.get("exported_to"), max(1, len(meta.get("parts") or [])),
-                          (str(meta.get("name") or "").strip() or None))
+                          (str(meta.get("name") or "").strip() or None),
+                          meta["number"] if isinstance(meta.get("number"), int) else None,
+                          meta.get("numbered", True) is not False)
 
 
 def list_summaries() -> list[SessionSummary]:
@@ -268,17 +273,121 @@ def fix_here(d: Path | None, ln: dict, heard: str, should: str, start: int, end:
     return new
 
 
-def session_number(slug: str | None, d: Path | None = None) -> int:
-    """d's number in its group (oldest = 1; sessions where nothing was said aren't counted, as in
-    Sessions). Without d, or while d is still empty: the number the next session gets."""
-    same = sorted((s for s in list_summaries() if (s.campaign_slug or "") == (slug or "") and s.status != EMPTY),
-                  key=lambda s: Path(s.dir).name)
+def number_sessions(summaries: list[SessionSummary]) -> dict[Path, int | None]:
+    """Each session's number in its group, oldest first: counted 1, 2, 3 ...; a session given a
+    number of its own (say 0) takes it and the ones after it continue from there; an extra
+    session gets None and isn't counted. Sessions where nothing was said, and sessions
+    without a group, aren't numbered."""
+    nums: dict[Path, int | None] = {}
+    by: dict[str, list[SessionSummary]] = {}
+    for s in summaries:
+        if s.campaign_slug and s.status != EMPTY:
+            by.setdefault(s.campaign_slug, []).append(s)
+    for same in by.values():
+        n = 0
+        for s in sorted(same, key=lambda s: Path(s.dir).name):
+            if not s.numbered:
+                nums[Path(s.dir)] = None
+                continue
+            n = s.number if s.number is not None else n + 1
+            nums[Path(s.dir)] = n
+    return nums
+
+
+def session_number(slug: str | None, d: Path | None = None) -> int | None:
+    """d's number in its group (see number_sessions); None for an extra session. Without d, or
+    while d is still empty: the number it gets, after the sessions before it."""
+    sums = [s for s in list_summaries() if (s.campaign_slug or "") == (slug or "")]
+    nums = number_sessions(sums)
     if d is not None:
-        for i, s in enumerate(same, 1):
-            if Path(s.dir) == Path(d):
-                return i
-    return len(same) + 1
+        d = Path(d)
+        if d in nums:
+            return nums[d]
+        own = next((s for s in sums if Path(s.dir) == d), None)
+        if own is not None and not own.numbered:
+            return None
+        if own is not None and own.number is not None:
+            return own.number
+    last = 0
+    for s in sorted(sums, key=lambda s: Path(s.dir).name):
+        if d is not None and Path(s.dir).name >= d.name:
+            break
+        if nums.get(Path(s.dir)) is not None:
+            last = nums[Path(s.dir)]
+    return last + 1
 
 
-def default_name(number: int) -> str:
-    return f"Session #{number}"
+def default_name(number: int | None) -> str:
+    return "Extra session" if number is None else f"Session #{number}"
+
+
+def set_numbering(d: Path, number: int | None = None, numbered: bool = True) -> None:
+    """A session's place in the numbering: counted (number=None), a number of its own (later
+    sessions continue from it), or an extra session that isn't counted (numbered=False)."""
+    ss.SessionStore(Path(d)).save_meta(number=number if numbered else None, numbered=bool(numbered))
+
+
+# ------------------------------------------------------------------ moving between groups
+
+def _campaign(slug: str | None):
+    if not slug:
+        return None
+    from .campaign import load_campaign
+    return load_campaign(slug)
+
+
+def _check_session(d: Path) -> Path:
+    d = Path(d).resolve()
+    if d.parent != ss.LOGS_DIR.resolve() or not d.name.startswith("session_") or not (d / "session.json").exists():
+        raise ValueError(f"Not a session folder: {d}")
+    return d
+
+
+def move_session(d: Path, slug: str | None) -> bool:
+    """Put a (stopped) session in another group. A number you set for it is dropped (it's
+    counted in its new group); an extra session stays extra. An exported session is marked
+    as changed: its next export goes to the new group's folder (the old file is kept).
+    False = it was already in that group."""
+    d = _check_session(d)
+    store = ss.SessionStore(d)
+    if (store.meta.get("campaign_slug") or None) == (slug or None):
+        return False
+    upd = campaign_meta(store.meta, _campaign(slug))
+    upd["number"] = None
+    if store.meta.get("exported_to"):
+        upd["edits_pending_export"] = True
+    store.save_meta(**upd)
+    return True
+
+
+GROUP_KEYS = ("campaign_slug", "campaign", "participants", "number", "edits_pending_export")
+
+
+def group_state(d: Path) -> dict:
+    """What move_session changes, to put back with restore_group (Undo)."""
+    meta = ss.SessionStore(_check_session(d)).meta
+    return {k: meta.get(k) for k in GROUP_KEYS}
+
+
+def restore_group(d: Path, state: dict) -> None:
+    ss.SessionStore(_check_session(d)).save_meta(**{k: state.get(k) for k in GROUP_KEYS})
+
+
+def copy_session(d: Path, slug: str | None) -> Path:
+    """Copy a session (transcript, edits, audio) into a group (or the same one). The copy is
+    a session of its own: not exported yet, counted in its group. Returns its folder."""
+    d = _check_session(d)
+    n, dest = 1, d.with_name(d.name + "-copy")
+    while dest.exists():
+        n += 1
+        dest = d.with_name(f"{d.name}-copy{n}")
+    shutil.copytree(d, dest)
+    try:
+        store = ss.SessionStore(dest)
+        upd = campaign_meta(store.meta, _campaign(slug))
+        upd.update(number=None, exported_to=None, edits_pending_export=False)
+        store.save_meta(**upd)
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+    return dest

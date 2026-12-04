@@ -89,7 +89,7 @@ class Controller(QObject):
 
         def work():
             with self._busy:
-                setting = self.cfg["transcription"]["model"]
+                setting = (self.cfg["transcription"]["model"], self.cfg["transcription"].get("device", "auto"))
                 if self.worker and setting == self._model_setting:
                     self._set_state(IDLE)
                     return
@@ -97,7 +97,7 @@ class Controller(QObject):
                     self.worker.close()
                     self.worker = None
                 self._log("Detecting hardware ...")
-                choice = choose_whisper(setting)
+                choice = choose_whisper(*setting)
                 self._log(f"Whisper: {choice.model} on {choice.device} - {choice.reason}")
                 self.worker = WhisperWorker(choice, lambda seg: None,
                                             language=self.cfg["transcription"]["language"],
@@ -117,9 +117,11 @@ class Controller(QObject):
 
     def apply_config(self, cfg: dict) -> None:
         """New settings (from the settings dialog). Reloads the model if that setting changed."""
-        old_model = (self.cfg["transcription"]["model"], self.cfg["transcription"]["language"])
+        key = lambda c: (c["transcription"]["model"], c["transcription"]["language"],
+                         c["transcription"].get("device", "auto"))
+        old_model = key(self.cfg)
         self.cfg = cfg
-        if (cfg["transcription"]["model"], cfg["transcription"]["language"]) != old_model:
+        if key(cfg) != old_model:
             self._model_setting = None          # force reload
             if self.state in (IDLE, ERROR):
                 self.load_model_async()
@@ -230,12 +232,35 @@ class Controller(QObject):
         self.characters_changed.emit()
         self._emit_status()
 
+    def refresh_campaign(self, campaign_slug: str) -> None:
+        """A group's settings were saved: the session being recorded in it uses them now
+        (e.g. its vocabulary is now kept in another file)."""
+        eng = self.engine
+        if eng and eng.campaign and eng.campaign.slug == campaign_slug:
+            eng.campaign = load_campaign(campaign_slug)
+            eng.reload_vocabulary()
+
+    def vocab_files(self) -> list:
+        """The vocabulary files the session being recorded uses (to notice outside edits)."""
+        from ..vocabulary import COMMON_VOCAB_PATH
+        eng = self.engine
+        if not eng or self.state != RECORDING:
+            return []
+        return ([eng.campaign.vocab_path] if eng.campaign else []) + [COMMON_VOCAB_PATH]
+
     def set_session_name(self, name: str | None) -> None:
         """Name the session being recorded (None = back to "Session #n")."""
         eng = self.engine
         if not eng or not eng.store:
             raise RuntimeError("Not recording.")
         eng.store.save_meta(name=(name or "").strip() or None)
+
+    def set_session_numbering(self, number: int | None, numbered: bool) -> None:
+        """The recording session's place in the numbering (see library.set_numbering)."""
+        eng = self.engine
+        if not eng or not eng.store:
+            raise RuntimeError("Not recording.")
+        eng.store.save_meta(number=number if numbered else None, numbered=bool(numbered))
 
     def label_for(self, speakers: list[str]) -> str | None:
         """Current label for a line's speakers (None when not recording)."""
