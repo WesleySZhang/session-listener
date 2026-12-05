@@ -149,7 +149,8 @@ class Controller(QObject):
                             "speakers": list(ln.speakers),
                             # raw words with probabilities: a fix made from the hover card is applied
                             # to everyday words only where the transcriber was unsure
-                            "words": [[w.start, w.end, w.text, w.prob] for w in ln.words]})
+                            "words": [[w.start, w.end, w.text, w.prob] for w in ln.words],
+                            **({"faint": True} if getattr(ln, "faint", False) else {})})
 
         def work():
             with self._busy:

@@ -172,6 +172,27 @@ class SessionStore:
     def spot_fixes(self) -> list[dict]:
         return self._dicts(SPOT_FIXES)
 
+    def remove_line(self, stream: str, start: float) -> None:
+        """Hide one line (e.g. a faint sound that wasn't speech). Kept beside the recording like
+        a spot fix: works while recording; Restore original brings it back."""
+        self._append(SPOT_FIXES, {"stream": stream or "discord", "start": round(float(start), 3), "remove": True})
+
+    def unremove_line(self, stream: str, start: float) -> None:
+        """Undo remove_line."""
+        key = (stream or "discord", round(float(start), 3))
+        fixes = self.spot_fixes()
+        keep = [f for f in fixes if not (f.get("remove") and (f.get("stream"), round(float(f.get("start", 0)), 3)) == key)]
+        if len(keep) == len(fixes):
+            return
+        p = self.dir / SPOT_FIXES
+        with self._lock:
+            if keep:
+                tmp = p.with_suffix(".tmp")
+                tmp.write_text("".join(json.dumps(f, ensure_ascii=False) + "\n" for f in keep), "utf-8")
+                os.replace(tmp, p)
+            else:
+                p.unlink(missing_ok=True)
+
     def drop_spot_fixes(self, keys: set[tuple[str, float]]) -> None:
         """Forget fixes for these lines ((stream, start)): they're now saved in edited.jsonl."""
         fixes = self.spot_fixes()
@@ -257,13 +278,14 @@ def line_to_dict(ln: Line, t0: float) -> dict:
         "speaker": ln.label, "speaker_ids": ln.speakers, "stream": ln.stream,
         "text": ln.text, "confidence": round(ln.confidence, 3),
         "words": [[round(w.start - t0, 3), round(w.end - t0, 3), w.text, round(w.prob, 3)] for w in ln.words],
+        **({"faint": True} if getattr(ln, "faint", False) else {}),
     }
 
 
 def dict_to_line(d: dict, t0: float) -> Line:
     words = [Word(s + t0, e + t0, txt, p) for s, e, txt, p in d.get("words", [])]
     return Line(d["stream"], d["speaker_ids"], d["speaker"], d["start"] + t0, d["end"] + t0,
-                d["text"], d["confidence"], words)
+                d["text"], d["confidence"], words, faint=bool(d.get("faint")))
 
 
 # ------------------------------------------------------------------ final output

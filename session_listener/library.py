@@ -172,7 +172,8 @@ def load_for_reading(cfg: dict, d: Path) -> Reading:
                       "speakers": sp, "me": sp == ["me"] or bool(self_id and sp == [self_id]),
                       "conf": round(ln.confidence, 3),
                       "words": [[round(w.start - t0, 3), round(w.end - t0, 3), w.text, round(w.prob, 3)]
-                                for w in ln.words]})
+                                for w in ln.words],
+                      **({"faint": True} if ln.faint else {})})
     ss.mark_pauses(lines, store.meta)        # "Paused 14:40–14:45" where it was stopped and continued
     people = {}
     for uid, p in (store.meta.get("participants") or {}).items():
@@ -208,11 +209,27 @@ def save_edits(d: Path, lines: list[dict], raw_count: int) -> int:
         words = ln.get("words") if same and ln.get("words") else _spread(text, start, end)
         out.append({"start": round(start, 3), "end": round(end, 3), "speaker": ln.get("label", ""),
                     "speaker_ids": list(ln.get("speakers") or []), "stream": ln.get("stream") or "discord",
-                    "text": text, "confidence": float(ln.get("conf", 1.0)), "words": words})
+                    "text": text, "confidence": float(ln.get("conf", 1.0)), "words": words,
+                    **({"faint": True} if ln.get("faint") and same else {})})
     store = ss.SessionStore(Path(d))
     store.save_edits(out, raw_count)
     store.drop_spot_fixes({(o["stream"], o["start"]) for o in out})   # they're in the saved text now
     return len(out)
+
+
+def remove_line(d: Path, ln: dict, recording: bool) -> bool:
+    """Remove one line from a session (a faint sound that wasn't speech). Undo: unremove_line."""
+    if not isinstance(ln.get("start"), (int, float)):
+        return False
+    store = ss.SessionStore(Path(d))
+    store.remove_line(ln.get("stream") or "discord", ln["start"])
+    if not recording:                     # session.json belongs to the engine while it records
+        store.save_meta(edits_pending_export=True)
+    return True
+
+
+def unremove_line(d: Path, ln: dict) -> None:
+    ss.SessionStore(Path(d)).unremove_line(ln.get("stream") or "discord", ln["start"])
 
 
 def discard_edits(d: Path) -> None:

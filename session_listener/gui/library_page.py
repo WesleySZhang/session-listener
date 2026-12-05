@@ -417,6 +417,7 @@ class LibraryPage(QWidget):
         self.view.hovered.connect(lambda t: self.hover_card.on_hover(t, self._ctx(t)))
         self.view.clicked.connect(lambda t: self.hover_card.on_click(t, self._ctx(t)))
         self.view.play_requested.connect(self._play_line)
+        self.view.remove_requested.connect(self._remove_line)
         self.hover_card.closed.connect(self.view.clear_hover)
         self.view.context_requested.connect(lambda t: self.hover_card.on_click(t, self._ctx(t)))
         self.hover_card.vocab_changed.connect(self._vocab_edited)
@@ -762,7 +763,8 @@ class LibraryPage(QWidget):
             bits.append(library.duration_text(s.duration_s))
         if s.people:
             bits.append(", ".join(s.people))
-        self.r_meta.setText(html.escape("  ·  ".join(bits)))
+        self.r_meta.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+        self.r_meta.setText("  ·  ".join(bits))
         recording = self._recording_dir() == Path(s.dir)
         self.export_btn.setText("Update export" if s.exported_to else "Export")
         self.export_btn.setEnabled(not recording and s.status != library.EMPTY)
@@ -844,6 +846,33 @@ class LibraryPage(QWidget):
         if t.kind == "word":
             ctx["play"] = self._play
         return ctx
+
+    def _remove_line(self, n: int) -> None:
+        """"Remove" under a faint line (maybe not speech): left out of the transcript and its export."""
+        r, d = self.reading, self.current
+        if r is None or not d or not (0 <= n < len(self.view.lines)):
+            return
+        self.commit_edits()
+        ln = dict(self.view.lines[n])
+        try:
+            if not library.remove_line(Path(d), ln, self._recording_current()):
+                return
+        except Exception as e:  # noqa: BLE001
+            self.notice.show_message(f"Could not remove the line: {html.escape(str(e))}", "error")
+            return
+
+        def undo():
+            try:
+                library.unremove_line(Path(d), ln)
+            except Exception:  # noqa: BLE001
+                return
+            self._search_cache.pop(d, None)
+            if self.current == d:
+                self._load(d, keep_position=True)
+        self._search_cache.pop(d, None)
+        self._mark_row_edited(d)
+        self._load(d, keep_position=True)
+        self.notice.show_message("Line removed.", "success", timeout_ms=6000, actions=[("Undo", undo, "flat")])
 
     def _play_line(self, n: int) -> None:
         """The speaker icon next to a line: play what was said on that line."""
@@ -959,7 +988,8 @@ class LibraryPage(QWidget):
     def _show_title(self, s: library.SessionSummary) -> None:
         nums = self._numbers()
         own = self._label(s, nums) or ""
-        self.r_title.setText(html.escape(s.title + (f" · {own}" if own else "")))
+        self.r_title.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+        self.r_title.setText(s.title + (f" · {own}" if own else ""))
         numbered = bool(s.campaign_slug) and s.status != library.EMPTY
         self.num_row.setVisible(numbered)
         if not numbered:

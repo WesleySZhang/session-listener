@@ -126,3 +126,31 @@ def save_campaign(c: Campaign) -> None:
                   "characters": 'Discord @username (or user ID) = custom name. Lines become "Custom name (Discord name)".'},
     ), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def move_vocabulary(c: Campaign, old_path: Path) -> int:
+    """`c.vocabulary_file` was just changed: what the old file held is added to the new one
+    (nothing is lost; entries already in the new file win). Returns how many entries were
+    added. ValueError if the new file isn't a vocabulary file."""
+    new_path = c.vocab_path
+    if Path(old_path) == Path(new_path):
+        return 0
+    new = VocabFile.load(new_path)
+    old = VocabFile.load(old_path) if Path(old_path).exists() else VocabFile(Path(old_path))
+    n = old.merge_into(new)
+    if n or not new_path.exists():
+        new.save()
+    return n
+
+
+def set_vocabulary_file(slug: str, path: str) -> tuple[Campaign, int]:
+    """Keep group `slug`'s vocabulary in `path` ("" = the group's folder), taking the current
+    list along. Returns the saved campaign and how many entries were added to the file."""
+    if path and not path.lower().endswith(".toml"):
+        raise ValueError("The vocabulary file must be a .toml file.")
+    c = load_campaign(slug)
+    old = c.vocab_path
+    c.vocabulary_file = path
+    n = move_vocabulary(c, old)
+    save_campaign(c)
+    return c, n

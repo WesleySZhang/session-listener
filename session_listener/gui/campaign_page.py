@@ -234,15 +234,10 @@ class CampaignPage(QWidget):
     def _move_vocabulary(self, c, old_path: Path) -> str:
         """The group's vocabulary file changed: what the old one held is added to the new one
         (nothing is lost; entries already in the new file win). Returns a note for the user."""
-        from ..vocabulary import VocabFile
-        new_path = c.vocab_path
-        if Path(old_path) == Path(new_path):
+        if Path(old_path) == Path(c.vocab_path):
             return ""
-        new = VocabFile.load(new_path)            # ValueError: not a vocabulary file
-        old = VocabFile.load(old_path) if Path(old_path).exists() else VocabFile(Path(old_path))
-        n = old.merge_into(new)
-        if n or not new_path.exists():
-            new.save()
+        n = campaign_mod.move_vocabulary(c, old_path)
+        new_path = c.vocab_path
         where = "the group's folder" if new_path == c.own_vocab_path else str(new_path)
         return (f" Vocabulary now kept in {where}" +
                 (f" ({n} entr{'ies' if n != 1 else 'y'} from the previous list added)." if n else "."))

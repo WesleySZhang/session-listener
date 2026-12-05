@@ -42,6 +42,7 @@ class Utterance:
     start_idx: int          # sample index on the stream's 16 kHz timeline
     audio: np.ndarray       # float32 mono 16 kHz
     forced_cut: bool = False
+    peak: float = 1.0       # highest speech probability in it (clear speech: ~0.95+)
 
 
 @dataclass
@@ -62,6 +63,7 @@ class Segmenter:
     _speech_start: int | None = None
     _last_speech: int = 0
     _speech_frames: int = 0
+    _peak: float = 0.0
 
     def __post_init__(self):
         self._pad = self.pad_ms * SR // 1000
@@ -87,10 +89,12 @@ class Segmenter:
                     self._speech_start = idx
                     self._last_speech = idx + FRAME
                     self._speech_frames = 1
+                    self._peak = float(p)
             else:
                 if p >= self.end_threshold:
                     self._last_speech = idx + FRAME
                     self._speech_frames += 1
+                    self._peak = max(self._peak, float(p))
                 if self._processed - self._last_speech >= self._min_sil:
                     u = self._emit(self._speech_start, self._last_speech)
                     if u:
@@ -104,6 +108,7 @@ class Segmenter:
                     self._speech_start = self._processed
                     self._last_speech = self._processed
                     self._speech_frames = 0
+                    self._peak = 0.0
         self._trim()
         return out
 
@@ -120,7 +125,7 @@ class Segmenter:
         s = max(start - (0 if forced else self._pad), self._buf_start)
         e = min(end + (0 if forced else self._pad), self._buf_start + len(self._buf))
         audio = self._buf[s - self._buf_start: e - self._buf_start].copy()
-        return Utterance(s, audio, forced)
+        return Utterance(s, audio, forced, self._peak)
 
     def _trim(self) -> None:
         """Drop buffered audio that can no longer be part of an utterance."""

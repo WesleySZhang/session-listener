@@ -37,6 +37,9 @@ from .widgets import SmoothScroller
 MAX_LINES = 5000
 GROUP_GAP_S = 90          # same speaker, this much later: a new turn (new heading)
 TURN_GAP = 16             # space above a turn's heading
+FAINT_NOTE = "Faint · maybe not speech"
+FAINT_TIP = ("This was quiet and the transcriber wasn't sure of it: it may be a sound (a click, a breath) "
+             "rather than speech. Remove it if nobody said this.")
 LINE_GAP = 4              # space under each line
 MAX_PHRASE_WORDS = 8      # select up to this many words to fix them as one phrase
 GUTTER = 26               # room left of each line for its play icon (when line_audio is on)
@@ -117,6 +120,7 @@ class TranscriptView(QTextEdit):
     context_requested = Signal(object)  # Target(kind="range")
     edited = Signal()                   # the text or a speaker changed (edit mode / assign)
     play_requested = Signal(int)        # the speaker icon next to line n was clicked
+    remove_requested = Signal(int)      # "Remove" under faint line n was clicked
 
     def __init__(self, parent=None, placeholder: str = ""):
         super().__init__(parent)
@@ -137,6 +141,7 @@ class TranscriptView(QTextEdit):
         self._time_font.setPointSizeF(9)
         self._head_h = QFontMetrics(self._name_font).height() + 3
         self._pause_h = QFontMetrics(self._time_font).height() + 14   # "Paused 14:40–14:45" note
+        self._note_h = QFontMetrics(self._time_font).height() + 2      # "Faint · maybe not speech  Remove"
         self._frame_margin()
 
         self.lines: list[dict] = []
@@ -197,12 +202,35 @@ class TranscriptView(QTextEdit):
         f = QTextBlockFormat()
         f.setTopMargin(0 if first or not turn else
                        TURN_GAP + self._head_h + (self._pause_h if meta.get("pause") else 0))
-        f.setBottomMargin(LINE_GAP)
+        f.setBottomMargin(LINE_GAP + (self._note_h if meta.get("faint") and not self.editing else 0))
         f.setLeftMargin(GUTTER if self.line_audio else 0)
         f.setLineHeight(145, QTextBlockFormat.ProportionalHeight.value)
         f.setProperty(P_META, json.dumps(meta, ensure_ascii=False))
         f.setProperty(P_TURN, bool(turn))
         return f
+
+    def _text_fmt(self, ln: dict) -> QTextCharFormat:
+        f = QTextCharFormat()
+        if ln.get("faint") and not self.editing:       # maybe not speech: dimmed
+            f.setForeground(QColor(tokens().muted))
+            f.setFontItalic(True)
+        return f
+
+    def _faint_rects(self, block) -> tuple[QRect, QRect] | None:
+        """Viewport rects of the note under a faint line and of its "Remove" link."""
+        if self.editing or not block.isValid() or not self._bmeta(block).get("faint"):
+            return None
+        lay = block.layout()
+        if lay is None or not lay.lineCount():
+            return None
+        last = lay.lineAt(lay.lineCount() - 1)
+        fm = QFontMetrics(self._time_font, self.viewport())
+        x = int(lay.position().x() + lay.lineAt(0).x() - self.horizontalScrollBar().value())
+        y = int(lay.position().y() + last.y() + last.height() - self.verticalScrollBar().value())
+        note = FAINT_NOTE
+        nw = fm.horizontalAdvance(note)
+        rw = fm.horizontalAdvance("Remove")
+        return QRect(x, y, nw, fm.height()), QRect(x + nw + 10, y, rw, fm.height())
 
     def _blocks(self):
         b = self.document().firstBlock()
@@ -236,7 +264,7 @@ class TranscriptView(QTextEdit):
                     cur.setBlockFormat(f)
                 else:
                     cur.insertBlock(f, QTextCharFormat())
-                cur.insertText(str(ln.get("text", "")), QTextCharFormat())
+                cur.insertText(str(ln.get("text", "")), self._text_fmt(ln))
                 prev = meta
         finally:
             self._internal -= 1
@@ -267,7 +295,7 @@ class TranscriptView(QTextEdit):
                     cur.setBlockFormat(f)
                 else:
                     cur.insertBlock(f, QTextCharFormat())
-                cur.insertText(str(ln.get("text", "")), QTextCharFormat())
+                cur.insertText(str(ln.get("text", "")), self._text_fmt(ln))
             finally:
                 self._internal -= 1
             self._mark_block(self.document().lastBlock())
@@ -383,6 +411,17 @@ class TranscriptView(QTextEdit):
                 c = QColor(t.accent_bright)
                 c.setAlphaF(1.0 if strong else 0.55)
                 _speaker(p, pr, c)
+            fr = self._faint_rects(block)
+            if fr is not None:
+                p.setFont(self._time_font)
+                p.setPen(QColor(t.muted))
+                p.drawText(fr[0], int(Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip), FAINT_NOTE)
+                hot = self._hover is not None and self._hover.kind == "remove" and self._hover.block == block.blockNumber()
+                f2 = QFont(self._time_font)
+                f2.setUnderline(hot)
+                p.setFont(f2)
+                p.setPen(QColor(t.accent_hover if hot else t.accent))
+                p.drawText(fr[1], int(Qt.AlignLeft | Qt.AlignVCenter | Qt.TextDontClip), "Remove")
             r = self._header_rect(block)
             if r is not None:
                 meta = self._bmeta(block)
@@ -486,6 +525,8 @@ class TranscriptView(QTextEdit):
         self.viewport().update()
 
     def target_at(self, pos) -> Target | None:
+        if self.toolTip():
+            self.setToolTip("")
         if self.document().isEmpty():
             return None
         cur = self.cursorForPosition(pos)
@@ -496,6 +537,13 @@ class TranscriptView(QTextEdit):
                 label = str(self._bmeta(b).get("label", ""))
                 g = QRect(self.viewport().mapToGlobal(r.topLeft()), r.size())
                 return Target("speaker", label, b.blockNumber(), 0, len(label), g, b.blockNumber())
+        for b in (block, block.previous()):           # the note sits under its line
+            fr = self._faint_rects(b)
+            if fr is not None and fr[1].adjusted(-4, -2, 4, 2).contains(pos):
+                g = QRect(self.viewport().mapToGlobal(fr[1].topLeft()), fr[1].size())
+                return Target("remove", "", b.blockNumber(), 0, 0, g, b.blockNumber())
+            if fr is not None and fr[0].contains(pos):
+                self.setToolTip(FAINT_TIP)
         pr = self._play_rect(block)
         if pr is not None and pr.adjusted(-4, -4, 4, 4).contains(pos):
             g = QRect(self.viewport().mapToGlobal(pr.topLeft()), pr.size())
@@ -521,7 +569,7 @@ class TranscriptView(QTextEdit):
         self._apply_selections()
         self.viewport().update()
         self.viewport().setCursor(Qt.PointingHandCursor if t else Qt.IBeamCursor)
-        self.hovered.emit(None if t is not None and t.kind == "play" else t)
+        self.hovered.emit(None if t is not None and t.kind in ("play", "remove") else t)
 
     # ================================================================== mouse
     def mouseMoveEvent(self, e) -> None:
@@ -548,6 +596,9 @@ class TranscriptView(QTextEdit):
         t = self.target_at(e.position().toPoint())
         if t is not None and t.kind == "play":
             self.play_requested.emit(t.line)
+            return
+        if t is not None and t.kind == "remove":
+            self.remove_requested.emit(t.line)
             return
         if self.editing and t is None:
             return                      # placing the caret

@@ -79,7 +79,8 @@ class _FitLabel(QLabel):
 
     def _fit(self) -> None:
         shown = self.fontMetrics().elidedText(self._full, Qt.ElideRight, max(0, self.width()))
-        self.setText(html.escape(shown))
+        self.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+        self.setText(shown)
         self.setToolTip(self._full if shown != self._full else "")
 
 
@@ -381,6 +382,7 @@ class MainWindow(QMainWindow):
         self.transcript.hovered.connect(lambda t: self.hover_card.on_hover(t, self._hover_ctx(t)))
         self.transcript.clicked.connect(lambda t: self.hover_card.on_click(t, self._hover_ctx(t)))
         self.transcript.play_requested.connect(self._play_live_line)
+        self.transcript.remove_requested.connect(self._remove_live_line)
         self.hover_card.closed.connect(self.transcript.clear_hover)
         self.hover_card.vocab_changed.connect(self._on_vocab_edited)
         self.hover_card.fixed_here.connect(self._on_fixed_here)
@@ -421,6 +423,7 @@ class MainWindow(QMainWindow):
                 from .vocabulary_page import VocabularyPage
                 page = VocabularyPage(parent=self)
                 page.changed.connect(lambda _p: self._reload_live_vocab())
+                page.campaign_changed.connect(self._campaign_saved)
             elif index == CAMPAIGN:
                 from .campaign_page import CampaignPage
                 page = CampaignPage(parent=self)
@@ -818,7 +821,8 @@ class MainWindow(QMainWindow):
         # while recording the group can still change: the session moves to it
         self.campaign_combo.setEnabled(not busy or state == "recording")
         self.players_title.setText("In the call" if busy else "People")
-        self.state_label.setText(html.escape(self._headline()))
+        self.state_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+        self.state_label.setText(self._headline())
         dot = {"recording": t.danger, "idle": t.success, "error": t.danger}.get(state, t.warning)
         pulsing = state in ("recording", "loading", "starting", "finishing")
         self.rail_dot.set_state(dot, pulsing)
@@ -862,7 +866,8 @@ class MainWindow(QMainWindow):
 
     def _tick(self) -> None:
         if self.state in ("recording", "finishing"):
-            self.state_label.setText(html.escape(self._headline()))
+            self.state_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+            self.state_label.setText(self._headline())
 
     def _notify_recording(self) -> None:
         if self.state != "recording" or getattr(self, "_recording_notified", False):
@@ -887,6 +892,33 @@ class MainWindow(QMainWindow):
             ln = dict(ln, pause=self._pending_pause)
             self._pending_pause = None
         self.transcript.add_line(ln)
+
+    def _remove_live_line(self, n: int) -> None:
+        """"Remove" under a faint live line: it's left out of the session (Undo puts it back)."""
+        from ..library import remove_line, unremove_line
+        d = getattr(self, "_live_dir", None)
+        if not d or not (0 <= n < len(self.transcript.lines)):
+            return
+        ln = self.transcript.lines[n]
+        try:
+            if not remove_line(Path(d), ln, self.state in BUSY):
+                return
+        except Exception as e:  # noqa: BLE001
+            self.live_notice.show_message(f"Could not remove the line: {html.escape(str(e))}", "error")
+            return
+        lines = list(self.transcript.lines)
+        del lines[n]
+        self.transcript.set_lines(lines)
+
+        def undo():
+            try:
+                unremove_line(Path(d), ln)
+            except Exception:  # noqa: BLE001
+                return
+            back = list(self.transcript.lines)
+            back.insert(min(n, len(back)), ln)
+            self.transcript.set_lines(back)
+        self.live_notice.show_message("Line removed.", "success", timeout_ms=6000, actions=[("Undo", undo, "flat")])
 
     def _play_live_line(self, n: int) -> None:
         """Speaker icon next to a live line: play it from the recording (being written)."""
@@ -1002,14 +1034,17 @@ class MainWindow(QMainWindow):
             people = st.get("people") or []
             if people:
                 d += f", {len(people)} {'person' if len(people) == 1 else 'people'}"
-            self.discord_label.setText(html.escape(d))
+            self.discord_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+            self.discord_label.setText(d)
             self.discord_label.setToolTip("In the call: " + ", ".join(people) if people else "")
         else:
             camp = self.campaign_combo.currentText() if self.selected_campaign() else "No group"
-            self.discord_label.setText(html.escape(camp))
+            self.discord_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+            self.discord_label.setText(camp)
             self.discord_label.setToolTip("")
         model = st.get("model") or getattr(self.controller, "model_name", None)
-        self.model_label.setText(html.escape(f"{model}" if model else ""))
+        self.model_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+        self.model_label.setText(f"{model}" if model else "")
         self._sep1.setVisible(bool(model))
         sess = self.session_label.text()
         self._sep2.setVisible(bool(sess))
@@ -1026,7 +1061,8 @@ class MainWindow(QMainWindow):
                 label = f"session from {when:%H:%M}"
             except (IndexError, ValueError):
                 label = name
-            self.session_label.setText(html.escape(label + (" (continued)" if st.get("resumed") else "")))
+            self.session_label.setTextFormat(Qt.PlainText)        # names may contain ' & < (shown as typed)
+            self.session_label.setText(label + (" (continued)" if st.get("resumed") else ""))
             self.session_label.setToolTip(name)
         elif self.state not in BUSY:
             self.session_label.setText("")

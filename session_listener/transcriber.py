@@ -36,6 +36,7 @@ class Segment:
     confidence: float    # exp(avg_logprob), 0..1
     no_speech_prob: float
     words: list[Word] = field(default_factory=list)
+    faint: bool = False  # a faint sound the transcriber wasn't sure of: maybe not speech at all
 
 
 class Resampler16k:
@@ -57,12 +58,28 @@ class Resampler16k:
         return np.concatenate(out).astype(np.float32) if out else np.zeros(0, dtype=np.float32)
 
 
+# "Faint": the voice detector never got above FAINT_PEAK and the sound is FAINT_DB quieter than the
+# stream's clear speech (utterances reaching CLEAR_SPEECH), and Whisper's words average below
+# FAINT_PROB. Such a line may be a click or a breath that Whisper turned into words ("Go ahead,
+# <name>."), or a quietly spoken real word ("Please.") - the audio can't tell them apart, so these
+# lines are kept and marked (shown dimmed with a Remove link), never dropped.
+FAINT_PEAK = 0.85
+FAINT_DB = 10.0
+CLEAR_SPEECH = 0.95
+FAINT_PROB = 0.5
+
+
+def rms_db(audio: np.ndarray) -> float:
+    return float(20 * np.log10(np.sqrt(np.mean(np.square(audio))) + 1e-9)) if len(audio) else -120.0
+
+
 class StreamTranscriber:
     """Receives timestamped chunks of one stream, keeps a gap-free 16 kHz timeline,
     cuts utterances with VAD and submits them to the shared WhisperWorker."""
 
     def __init__(self, name: str, speaker: str, rate: int, channels: int, t0: float,
-                 worker: "WhisperWorker", gap_tolerance_s: float = 0.03, wav_path=None):
+                 worker: "WhisperWorker", gap_tolerance_s: float = 0.03, wav_path=None,
+                 min_level_db: float | None = None, log=None):
         self.name = name
         self.speaker = speaker
         self.t0 = t0
@@ -76,6 +93,10 @@ class StreamTranscriber:
             self._wav.setsampwidth(2)
             self._wav.setframerate(SR)
         self._resample = Resampler16k(rate, channels)
+        self._levels: list[float] = []      # loudness of this stream's clear speech (recent)
+        self.min_level_db = min_level_db    # quieter sounds are ignored (None = off)
+        self.ignored = 0
+        self._log = log
         self._seg = Segmenter()
         self._written = 0
         self._tol = int(gap_tolerance_s * SR)
@@ -113,8 +134,24 @@ class StreamTranscriber:
             for u in self._seg.feed(audio):
                 self._submit(u)
 
+    @property
+    def normal_level(self) -> float | None:
+        """This stream's usual speech loudness in dBFS (None until it has heard some)."""
+        return float(np.median(self._levels)) if len(self._levels) >= 5 else None
+
     def _submit(self, u) -> None:
-        self.worker.submit(self, self.t0 + u.start_idx / SR, u.audio)
+        level = rms_db(u.audio)
+        peak = getattr(u, "peak", 1.0)
+        if peak >= CLEAR_SPEECH:
+            self._levels = (self._levels + [level])[-50:]
+        if self.min_level_db is not None and level < self.min_level_db:
+            self.ignored += 1                # quieter than the level set in Settings
+            if self._log and self.ignored == 1:
+                self._log(f"Ignoring {self.name} sounds quieter than {self.min_level_db:.0f} dB (Settings, Audio).")
+            return
+        normal = self.normal_level
+        faint = normal is not None and peak < FAINT_PEAK and level < normal - FAINT_DB
+        self.worker.submit(self, self.t0 + u.start_idx / SR, u.audio, faint=faint)
 
 
 # Phrases Whisper tends to invent on silence/noise.
@@ -158,8 +195,8 @@ class WhisperWorker:
     def backlog(self) -> int:
         return self._q.qsize()
 
-    def submit(self, stream: StreamTranscriber, t_start: float, audio: np.ndarray) -> None:
-        self._q.put((stream, t_start, audio))
+    def submit(self, stream: StreamTranscriber, t_start: float, audio: np.ndarray, faint: bool = False) -> None:
+        self._q.put((stream, t_start, audio, faint))
         if self._q.qsize() > 5:
             self.log(f"warning: transcription backlog {self._q.qsize()} utterances (model too slow?)")
 
@@ -177,16 +214,17 @@ class WhisperWorker:
             try:
                 if item is None:
                     return
-                stream, t_start, audio = item
+                stream, t_start, audio, *rest = item
                 try:
-                    for seg in self._transcribe(stream, t_start, audio):
+                    for seg in self._transcribe(stream, t_start, audio, faint=bool(rest and rest[0])):
                         self.on_segment(seg)
                 except Exception as e:  # noqa: BLE001
                     self.log(f"transcription error: {type(e).__name__}: {e}")
             finally:
                 self._q.task_done()   # every get() is matched, so drain() can never hang
 
-    def _transcribe(self, stream: StreamTranscriber, t_start: float, audio: np.ndarray) -> list[Segment]:
+    def _transcribe(self, stream: StreamTranscriber, t_start: float, audio: np.ndarray,
+                    faint: bool = False) -> list[Segment]:
         vocab = self.vocabulary
         segments, _info = self.model.transcribe(
             audio, language=self.language, beam_size=5, word_timestamps=True,
@@ -207,9 +245,11 @@ class WhisperWorker:
                 continue
             words = [Word(t_start + w.start, t_start + w.end, w.word, w.probability)
                      for w in (s.words or [])]
+            sure = sum(w.prob for w in words) / len(words) if words else float(np.exp(s.avg_logprob))
             out.append(Segment(
                 stream=stream.name, speaker=stream.speaker,
                 start=t_start + s.start, end=t_start + s.end, text=raw_text,
                 confidence=float(np.exp(s.avg_logprob)), no_speech_prob=float(s.no_speech_prob), words=words,
+                faint=bool(faint and sure < FAINT_PROB),
             ))
         return out

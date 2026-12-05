@@ -71,10 +71,12 @@ Everything happens in one window. The rail on the left holds the group picker an
   - **Edit text** lets you type in the transcript, split and join lines, and undo (Ctrl+Z / Ctrl+Y).
   - **Restore original** goes back to what was recorded.
 - **Custom names:** give people a name per group (for example a nickname or a character). Lines then read *Custom name (Discord name)*.
-- **Vocabulary:** names and words the transcriber should expect (hint words), corrections (*heard as* → *should be*) and ignored words. There's one shared list, plus one per group.
+- **Vocabulary:** names and words the transcriber should expect (hint words), corrections (*heard as* → *should be*) and ignored words. There's one shared list, plus one per group. For a group, **Use a file of your own…** keeps its list in a file you choose (see *Vocabulary file* below).
 - **Group:** a group's name, its export folder, its vocabulary file and its custom names.
-  - **Vocabulary file:** keep the group's vocabulary in a file of your own, for example in a notes folder that you, or a tool that keeps notes for you, update. It's read before and during every session (an edit is picked up within seconds), and your fixes are added to it without overwriting changes made elsewhere. When you switch files, nothing is lost: the current list is added to the new file.
+  - **Vocabulary file:** keep the group's vocabulary in a file of your own, for example in a notes folder that you, or a tool that keeps notes for you, update. It's read before and during every session (an edit is picked up within seconds), and your fixes are added to it without overwriting changes made elsewhere. When you switch files, nothing is lost: the current list is added to the new file. You can also choose the file on the Vocabulary page.
 - **Settings:** Discord, microphone, audio, where transcription runs (GPU or processor), GPU support, speech model, export folder and *Start with Windows*.
+
+**Faint lines:** a line shown dimmed with *Faint · maybe not speech* came from a quiet sound the transcriber wasn't sure of. It may be a click or a breath turned into made-up words, or a word said quietly. Click **Remove** under it if nobody said it (Undo is offered). To ignore quiet sounds on your mic altogether, use **Settings → Audio → Ignore on your mic**.
 
 **Use headphones.** If Discord plays through speakers, your microphone picks up other people too, and their words also show up as yours.
 
@@ -140,6 +142,7 @@ Everything is editable on the Settings page; [`config.example.toml`](config.exam
 | `[transcription] device` | Where transcription runs: `"auto"` (the NVIDIA GPU once GPU support is downloaded, else the processor), `"gpu"` or `"cpu"`. |
 | `[transcription] model` | `"auto"` (large-v3 on the GPU, small on the processor) or a model name: tiny, base, small, medium, large-v3. |
 | `[audio] record_audio` | *Audio Replay*: saves the call's audio (about 2 MB per minute per stream) so lines can be played back. |
+| `[audio] mic_min_level_db` | Ignore sounds on your mic quieter than this (dBFS, e.g. `-45`): clicks, breathing. `0` = off. |
 | `[audio] save_audio` | *Save Audio*: keeps the audio after export; off deletes the audio once the session is exported. |
 | `[session] resume_within_min` | Continue the previous session if you start again within this many minutes (default `30`; `0` = never). |
 | `[review] unknown_threshold` | How rare a word must be to be highlighted (0 = unknown, 3 = "kayak", 7 = "the"). |

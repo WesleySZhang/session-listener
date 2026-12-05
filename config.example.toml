@@ -27,6 +27,9 @@ mic_device = ""
 record_audio = true
 # Keep that audio in logs/ after review/export (false = delete it then).
 save_audio = false
+# Ignore sounds on your microphone quieter than this (dBFS, e.g. -45), such as clicks and
+# breathing. 0 = off. Settings shows how loud your speech usually is.
+mic_min_level_db = 0
 
 [export]
 # Export folder (for example a notes vault or wiki's raw folder). Finished transcripts are

@@ -143,8 +143,11 @@ def apply_spot_fixes(lines: list[Line], store: SessionStore) -> list[Line]:
     if not fixes:
         return lines
     t0 = store.meta["t0"]
-    out = list(lines)
+    gone = {(f.get("stream"), round(float(f.get("start", 0)), 3)) for f in fixes if f.get("remove")}
+    out = [ln for ln in lines if (ln.stream, round(ln.start - t0, 3)) not in gone]     # lines you removed
     for f in fixes:
+        if f.get("remove"):
+            continue
         st = t0 + float(f.get("start", 0))
         i = next((i for i, ln in enumerate(out) if ln.stream == f.get("stream")
                   and abs(ln.start - st) < 0.002), None)

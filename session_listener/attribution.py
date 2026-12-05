@@ -21,6 +21,7 @@ class Line:
     confidence: float
     words: list[Word] = field(default_factory=list)
     final: bool = False         # text you edited in Sessions: vocabulary fixes are not re-applied
+    faint: bool = False         # a faint sound the transcriber wasn't sure of (maybe not speech)
 
 
 class SpeakerTimeline:
@@ -227,7 +228,8 @@ def attribute(seg: Segment, timeline: SpeakerTimeline, label_for: Callable[[list
     require_voice: drop Discord segments that mostly fall outside everyone's speaking
     events (only meaningful while Discord RPC is connected)."""
     if seg.stream == "mic":
-        return [Line("mic", ["me"], me_label, seg.start, seg.end, seg.text, seg.confidence, list(seg.words))]
+        return [Line("mic", ["me"], me_label, seg.start, seg.end, seg.text, seg.confidence, list(seg.words),
+                     faint=getattr(seg, "faint", False))]
 
     units = _join_tokens(_segment_words(seg))
     words = [Word(u[0].start, u[-1].end, "".join(w.text for w in u), sum(w.prob for w in u) / len(u))
@@ -270,7 +272,8 @@ def attribute(seg: Segment, timeline: SpeakerTimeline, label_for: Callable[[list
             conf = sum(w.prob for w in ws) / len(ws)
             for who in speakers:                   # a tie: the same words once per person
                 lines.append(Line("discord", [who], label_for([who]), ws[0].start, ws[-1].end,
-                                  text, conf if seg.words else seg.confidence, list(ws)))
+                                  text, conf if seg.words else seg.confidence, list(ws),
+                                  faint=getattr(seg, "faint", False)))
             run = []
         if i < len(words):
             run.append(i)

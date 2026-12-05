@@ -99,7 +99,7 @@ class SettingsPage(QWidget):
             w.textChanged.connect(self._update_buttons)
         for w in (self.autostart_cb, self.record_audio, self.save_audio):
             w.toggled.connect(self._update_buttons)
-        for w in (self.name_source, self.mic_device):
+        for w in (self.name_source, self.mic_device, self.mic_floor):
             w.currentIndexChanged.connect(self._update_buttons)
         self.model.currentTextChanged.connect(self._update_buttons)
         self.device.currentIndexChanged.connect(self._update_buttons)
@@ -110,6 +110,27 @@ class SettingsPage(QWidget):
             w.valueChanged.connect(self._update_buttons)
             w.setButtonSymbols(QAbstractSpinBox.NoButtons)   # type or arrow keys; no fiddly steppers
         self.load(cfg)
+
+    def _show_mic_level(self) -> None:
+        """How loud your speech usually is (measured in your latest session), to pick a level."""
+        level = None
+        try:
+            from ..session_store import list_sessions
+            import json
+            for d in list_sessions()[:10]:
+                v = json.loads((d / "session.json").read_text("utf-8")).get("mic_level_db")
+                if isinstance(v, (int, float)):
+                    level = float(v)
+                    break
+        except Exception:  # noqa: BLE001
+            level = None
+        text = ("Clicks and breathing on your mic can become made-up words. Sounds quieter than this are ignored; "
+                "too high and quiet speech is lost too.")
+        if level is not None:
+            text += f" In your latest session your speech was around {level:.0f} dB: pick at least 10 dB below that."
+        lab = getattr(self, "mic_floor_help", None)
+        if hasattr(lab, "setText"):
+            lab.setText(text)
 
     # ------------------------------------------------------------------ GPU support
     gpu_progress = Signal(int, int)
@@ -241,6 +262,15 @@ class SettingsPage(QWidget):
         g = FormGrid()
         self.mic_device = Combo()
         g.add("Microphone", self.mic_device, "Windows default follows the default input device.")
+        self.mic_floor = Combo()
+        for label, v in (("Off: transcribe every sound", 0), ("Very quiet sounds (below −55 dB)", -55),
+                         ("Quiet sounds (below −50 dB)", -50), ("Faint sounds (below −45 dB)", -45),
+                         ("Everything but clear speech (below −40 dB)", -40)):
+            self.mic_floor.addItem(label, v)
+        self.mic_floor_help = g.add("Ignore on your mic", self.mic_floor, "Clicks and breathing on your mic can become made-up words.")
+        self.mic_floor.setToolTip("Clicks, breathing and keyboard sounds on your microphone can be turned into "
+                                  "made-up words. Sounds quieter than this are ignored. Too high, and quiet "
+                                  "speech is lost too.")
         self.record_audio = QCheckBox("Audio Replay")
         self.record_audio.setToolTip("Saves the call's audio with the transcript, so the speaker icon next to "
                                      "a line plays what was said. Applies from the next session.")
@@ -366,6 +396,13 @@ class SettingsPage(QWidget):
                 idx = self.mic_device.count() - 1
             self.mic_device.setCurrentIndex(idx)
             self.record_audio.setChecked(bool(self._get("audio", "record_audio", True)))
+            floor = int(float(self._get("audio", "mic_min_level_db", 0) or 0))
+            i = self.mic_floor.findData(floor)
+            if i < 0:
+                self.mic_floor.addItem(f"Below {floor} dB", floor)
+                i = self.mic_floor.count() - 1
+            self.mic_floor.setCurrentIndex(i)
+            self._show_mic_level()
             self.save_audio.setChecked(bool(self._get("audio", "save_audio", False)))
             self.save_audio.setEnabled(self.record_audio.isChecked())
 
@@ -403,6 +440,7 @@ class SettingsPage(QWidget):
         a["mic_device"] = self.mic_device.currentData() or ""
         a["record_audio"] = self.record_audio.isChecked()
         a["save_audio"] = self.save_audio.isChecked()
+        a["mic_min_level_db"] = int(self.mic_floor.currentData() or 0)
         sec("export")["wiki_raw_dir"] = self.wiki_dir.text().strip()
         sec("session")["resume_within_min"] = int(self.resume.value())
         sec("review")["unknown_threshold"] = round(float(self.threshold.value()), 2)

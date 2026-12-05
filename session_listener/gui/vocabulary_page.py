@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QListWidget,
+    QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QListWidget,
     QListWidgetItem, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -64,6 +64,7 @@ class VocabularyPage(QWidget):
     """Edit one vocabulary file at a time; every change is saved immediately."""
 
     changed = Signal(str)        # path of the vocabulary file that was just saved
+    campaign_changed = Signal(str)   # slug of a group whose vocabulary file was just changed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -100,6 +101,18 @@ class VocabularyPage(QWidget):
         self.path_label = muted()
         self.path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         b.addWidget(self.path_label)
+        prow = QHBoxLayout()
+        prow.setContentsMargins(0, 4, 0, 0)
+        prow.setSpacing(2)
+        self.use_file_btn = button("Use a file of your own…", "flat", self._choose_file,
+                                   "Keep this group's vocabulary in a .toml file of your own, for example in a "
+                                   "notes folder another tool keeps up to date. The current list goes with it.")
+        self.use_folder_btn = button("Keep in the group's folder", "flat", lambda: self._set_file(""),
+                                     "Stop using your file; its list is copied into the group's folder.")
+        prow.addWidget(self.use_file_btn)
+        prow.addWidget(self.use_folder_btn)
+        prow.addStretch(1)
+        b.addLayout(prow)
         b.addSpacing(20)
         self._status_timer = QTimer(self, singleShot=True, timeout=self.status.clear)
 
@@ -285,16 +298,51 @@ class VocabularyPage(QWidget):
             self.vocab = VocabFile(path)
         self._mtime = self._file_mtime()
         self.path_label.setText(self._where(path) + ("" if path.exists() else "  (created on your first change)"))
+        self._update_file_buttons()
         self._undo_state = None
         self._populate(keep_view=keep_view)
         self._saved_state = self.state()
         self._update_counts()
         self.status.clear()
 
+    def _own_file(self) -> bool:
+        return self._current_key not in (None, COMMON) and self.vocab is not None and Path(self.vocab.path) !=             campaign_mod.Campaign(self._current_key, self._current_key).own_vocab_path
+
+    def _update_file_buttons(self) -> None:
+        group = self._current_key not in (None, COMMON)
+        self.use_file_btn.setVisible(group)
+        self.use_file_btn.setText("Use another file…" if self._own_file() else "Use a file of your own…")
+        self.use_folder_btn.setVisible(group and self._own_file())
+
+    def _choose_file(self) -> None:
+        start = str(self.vocab.path) if self._own_file() else str(Path.home() / "vocabulary.toml")
+        f, _ = QFileDialog.getSaveFileName(self, "Vocabulary file", start, "Vocabulary file (*.toml)",
+                                          options=QFileDialog.DontConfirmOverwrite)
+        if f:
+            self._set_file(f if f.lower().endswith(".toml") else f + ".toml")
+
+    def _set_file(self, path: str) -> bool:
+        """Keep the current group's vocabulary in `path` ("" = the group's folder)."""
+        slug = self._current_key
+        if slug in (None, COMMON):
+            return False
+        try:
+            c, n = campaign_mod.set_vocabulary_file(slug, path)
+        except Exception as e:  # noqa: BLE001
+            self.notice.show_message(f"Could not use that file: {e}", kind="error")
+            return False
+        self.reload()
+        where = "the group's folder" if not path else str(c.vocab_path)
+        self.notice.show_message(f"Vocabulary now kept in {where}" +
+                                 (f" ({n} entr{'ies' if n != 1 else 'y'} from the previous list added)." if n else "."),
+                                 kind="success", timeout_ms=4000)
+        self.campaign_changed.emit(slug)
+        return True
+
     def _where(self, path) -> str:
         own = self._current_key not in (None, COMMON) and Path(path) != campaign_mod.Campaign(
             self._current_key, self._current_key).own_vocab_path
-        return (f"Kept in your file: {path}  (set on the Group page; edits made there are picked up)"
+        return (f"Kept in your file: {path}  (edits made there are picked up)"
                 if own else _short(path))
 
     def showEvent(self, e) -> None:

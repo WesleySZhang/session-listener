@@ -148,8 +148,10 @@ class SessionEngine:
 
         me = self.cfg["user"]["display_name"] or "Me"
         rec = bool(self.cfg["audio"].get("record_audio", True))   # off: no audio written, only text
+        floor = float(self.cfg["audio"].get("mic_min_level_db", 0) or 0)
         self.mic_stream = StreamTranscriber("mic", me, self.mic.sample_rate, 1, self.t0, self.worker,
-                                            wav_path=self.store.audio_path("mic") if rec else None)
+                                            wav_path=self.store.audio_path("mic") if rec else None,
+                                            min_level_db=floor if floor < 0 else None, log=self.log)
         self.discord_stream = StreamTranscriber("discord", "Discord", 48000, 2, self.t0, self.worker,
                                                 wav_path=self.store.audio_path("discord") if rec else None)
         self.streams = [self.mic_stream, self.discord_stream]
@@ -211,6 +213,9 @@ class SessionEngine:
             self.loop.stop()
         for s in self.streams:
             s.close()   # flushes the last utterance into the worker
+        mic = getattr(self, "mic_stream", None)
+        if self.store and mic is not None and mic.normal_level is not None:
+            self.store.save_meta(mic_level_db=round(mic.normal_level, 1))   # shown in Settings, Audio
         self.streams = []
 
     def shutdown(self) -> None:
